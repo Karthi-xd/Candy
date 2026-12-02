@@ -22,6 +22,8 @@ Central orchestration layer for Candy.
     stale tool name.
   * Tool messages carry `tool_name` (what current Ollama reads) and `name`.
   * Assistant messages are normalised to plain dicts (JSON-safe, persistable).
+  * Provider-specific extras on tool calls (Gemini 3 `extra_content` / thought signature)
+    are preserved in history; without them Gemini 3 rejects the follow-up request.
 
 Registry integration
   * Everything goes through registry.execute_safe(), which validates BEFORE asking a
@@ -187,6 +189,15 @@ through the tools made available to you.
             item = {"function": {"name": name, "arguments": self._args_dict(arguments)}}
             if call_id:
                 item["id"] = call_id
+            # Gemini 3 returns a "thought signature" with each tool call and refuses the next
+            # request if it is not sent back unchanged. Keep it in the history.
+            extra = (
+                call.get("extra_content")
+                if isinstance(call, dict)
+                else getattr(call, "extra_content", None)
+            )
+            if extra:
+                item["extra_content"] = extra
             record_calls.append(item)
         return {"role": "assistant", "content": content, "tool_calls": record_calls}
 

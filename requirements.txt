@@ -1,6 +1,14 @@
-
 fastapi
 uvicorn
 ollama
+openai
 pydantic
 python-dotenv
+
+# Windows tools (tools/windows.py)
+psutil
+pywin32; sys_platform == "win32"
+comtypes; sys_platform == "win32"
+pycaw; sys_platform == "win32"
+winotify; sys_platform == "win32"
+pillow
