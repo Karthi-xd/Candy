@@ -57,7 +57,7 @@ __all__ = [
     "AppEntry", "AppIndex", "Match", "BROWSERS", "SITES", "AUMID_RE",
     "norm", "is_blocked_app_name", "browser_key", "find_browser_exe",
     "chromium_profiles", "match_profile", "mask_email", "default_browser_key",
-    "build_site_url", "start_menu_roots", "installed_browsers",
+    "build_site_url", "site_key", "start_menu_roots", "installed_browsers",
 ]
 
 # ======================================================================
@@ -831,6 +831,15 @@ _SITE_ALIASES = {
 }
 
 _YOUTUBE_SORT = {"latest": "CAI="}   # YouTube's "Upload date" sort
+
+
+def site_key(site: str) -> str:
+    """Canonical key for a site name or alias. Raises ValueError for unknown sites."""
+    key = norm(site).replace(" ", "_")
+    key = _SITE_ALIASES.get(norm(site), _SITE_ALIASES.get(key, key))
+    if key not in SITES:
+        raise ValueError(f"Unknown site '{site}'. Known sites: {', '.join(sorted(SITES))}.")
+    return key
 
 
 def build_site_url(site: str, query: str | None = None, sort: str | None = None) -> tuple[str, bool]:

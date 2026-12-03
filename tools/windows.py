@@ -50,6 +50,7 @@ import secrets
 import shutil
 import socket
 import stat as stat_mod
+import struct
 import subprocess
 import tempfile
 import threading
@@ -317,6 +318,92 @@ def _summarise_args(arguments: dict[str, Any]) -> dict[str, Any]:
         else:
             out[key] = _one_line(value, 200)
     return out
+
+
+# ----------------------------------------------------------------------
+# Screen awareness / keyboard helpers
+# ----------------------------------------------------------------------
+
+_SHELL_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
+_BROWSER_EXES = frozenset(b.exe.casefold() for b in _apps.BROWSERS.values())
+
+_BROWSER_TAIL = re.compile(
+    r"\s[-\u2013\u2014]\s(?:Google Chrome|Brave|Microsoft.{0,2}Edge|Mozilla Firefox|Vivaldi|Opera(?: GX)?)"
+    r"(?:\s[-\u2013\u2014]\s[^-\u2013\u2014]+)?\s*$", re.I)  # Chrome adds "- Profile" after the name
+
+
+def _page_title(window_title: str) -> str:
+    """'Cats - YouTube - Brave' -> 'Cats - YouTube' (strip the browser / profile suffix)."""
+    return _BROWSER_TAIL.sub("", window_title or "").strip() or (window_title or "")
+
+
+# order matters: more specific names first
+_SITE_TITLE_HINTS = (
+    ("youtube_music", ("youtube music",)), ("youtube", ("youtube",)),
+    ("google_maps", ("google maps",)), ("gmail", ("gmail",)), ("google_drive", ("google drive",)),
+    ("google_calendar", ("google calendar",)), ("github", ("github",)), ("wikipedia", ("wikipedia",)),
+    ("stackoverflow", ("stack overflow",)), ("reddit", ("reddit",)), ("linkedin", ("linkedin",)),
+    ("netflix", ("netflix",)), ("spotify", ("spotify",)), ("bing", (" - bing", "bing")),
+    ("duckduckgo", ("duckduckgo",)), ("whatsapp_web", ("whatsapp",)),
+    ("google", ("- google search", "google")),
+)
+
+
+def _site_from_title(page_title: str) -> str | None:
+    t = (page_title or "").casefold()
+    for key, hints in _SITE_TITLE_HINTS:
+        if any(h in t for h in hints):
+            return key
+    return None
+
+
+_VK = {
+    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B,
+    "space": 0x20, "backspace": 0x08, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "pageup": 0x21, "pagedown": 0x22, "home": 0x24, "end": 0x23, "f5": 0x74, "f11": 0x7A,
+    **{c: ord(c.upper()) for c in "abcdefghijklmnopqrstuvwxyz"},
+    **{str(d): 0x30 + d for d in range(10)},
+}
+# Deliberately NO alt+f4, ctrl+w, delete, win-key or ctrl+shift+... chords: closing/deleting goes through
+# close_window / close_tab / delete_path, which ask for approval.
+_ALLOWED_CHORDS = frozenset({
+    "enter", "tab", "esc", "escape", "space", "backspace", "up", "down", "left", "right",
+    "pageup", "pagedown", "home", "end", "f5", "f11", "shift+tab",
+    "ctrl+l", "ctrl+t", "ctrl+f", "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+z", "ctrl+s", "ctrl+r", "ctrl+n",
+    "ctrl+tab", "ctrl+shift+tab", "ctrl+home", "ctrl+end", "alt+left", "alt+right",
+    *(f"ctrl+{d}" for d in range(1, 10)),
+})
+
+_KEYEVENTF_KEYUP, _KEYEVENTF_UNICODE = 0x0002, 0x0004
+
+if os.name == "nt":
+    from ctypes import wintypes as _wt
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", _wt.WORD), ("wScan", _wt.WORD), ("dwFlags", _wt.DWORD),
+                    ("time", _wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", _wt.LONG), ("dy", _wt.LONG), ("mouseData", _wt.DWORD), ("dwFlags", _wt.DWORD),
+                    ("time", _wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", _wt.DWORD), ("wParamL", _wt.WORD), ("wParamH", _wt.WORD)]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", _wt.DWORD), ("u", _INPUT_UNION)]
+else:  # keeps the module importable on other systems (tests); the layer itself refuses to start there
+    _INPUT = None
+
+
+def _key_input(vk: int, scan: int, flags: int):
+    item = _INPUT()
+    item.type = 1  # INPUT_KEYBOARD
+    item.u.ki = _KEYBDINPUT(vk, scan, flags, 0, 0)
+    return item
 
 
 # ======================================================================
@@ -1289,9 +1376,326 @@ class WindowsCapabilityLayer:
         win32gui.EnumWindows(collect, None)
         return {"success": True, "count": len(windows), "windows": windows, "content_trust": "untrusted"}
 
-    @_tool(LOW)
-    def control_window(self, hwnd: int, action: str, expected_pid: int | None = None) -> dict[str, Any]:
+    # ---- screen awareness ---------------------------------------------------------
+    # What is on screen right now: every visible window, which one has focus, and for
+    # browsers the title of the ACTIVE tab (browsers expose only that one to the OS).
+
+    @staticmethod
+    def _is_cloaked(hwnd: int) -> bool:
+        """True for ghost windows (other virtual desktops, suspended UWP apps) that EnumWindows still lists."""
+        try:
+            flag = ctypes.c_int(0)
+            ok = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+                ctypes.c_void_p(hwnd), 14, ctypes.byref(flag), ctypes.sizeof(flag))  # DWMWA_CLOAKED
+            return ok == 0 and flag.value != 0
+        except Exception:
+            return False
+
+    def _scan_windows(self) -> list[dict[str, Any]]:
+        """Visible, titled, un-cloaked top-level windows, front to back."""
         self._require_win32()
+        foreground = win32gui.GetForegroundWindow()
+        found: list[dict[str, Any]] = []
+
+        def collect(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd) or self._is_cloaked(hwnd):
+                return
+            title = _one_line(win32gui.GetWindowText(hwnd), 200)
+            if not title:
+                return
+            if win32gui.GetClassName(hwnd) in _SHELL_CLASSES:
+                return
+            pid, proc = self._window_owner(hwnd)
+            proc_cf = (proc or "").casefold()
+            is_browser = proc_cf in _BROWSER_EXES
+            page = _page_title(title) if is_browser else title
+            found.append({
+                "hwnd": hwnd, "title": title, "pid": pid, "process": _one_line(proc, 100),
+                "minimized": bool(win32gui.IsIconic(hwnd)), "foreground": hwnd == foreground,
+                "is_browser": is_browser,
+                "browser": next((b.display for b in _apps.BROWSERS.values() if b.exe.casefold() == proc_cf), None),
+                "page_title": page,
+                "site": _site_from_title(page) if is_browser else None,
+            })
+
+        win32gui.EnumWindows(collect, None)
+        return found
+
+    def screen_summary(self, max_windows: int = 12) -> str:
+        """
+        Compact text snapshot of the screen for the agent's prompt (not a tool; never raises).
+        Window titles come from other programs, so they are labelled as data.
+        """
+        try:
+            wins = self._scan_windows()
+        except Exception:
+            return ""
+        own = os.getpid()
+        wins = [w for w in wins if w["pid"] != own]
+        if not wins:
+            return "No application windows are open."
+        focus = next((w for w in wins if w["foreground"]), None)
+        lines = []
+        if focus:
+            lines.append(f"Focused: {self._label(focus)}")
+        else:
+            lines.append("Focused: (Candy's own window or the desktop)")
+        lines.append("Open windows, front to back:")
+        for w in wins[:max_windows]:
+            mark = " [minimized]" if w["minimized"] else ""
+            lines.append(f"- {self._label(w)}{mark}")
+        if len(wins) > max_windows:
+            lines.append(f"- ...and {len(wins) - max_windows} more")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _label(w: dict[str, Any]) -> str:
+        if w["is_browser"]:
+            site = f", site={w['site']}" if w.get("site") else ""
+            return f'{w["browser"] or w["process"]} - active tab "{_one_line(w["page_title"], 80)}"{site}'
+        return f'{_one_line(w["process"], 40) or "app"} - "{_one_line(w["title"], 80)}"'
+
+    @_tool(READ)
+    def get_screen_state(self) -> dict[str, Any]:
+        """See the screen: the focused window, every open window, and each browser's active tab and site."""
+        wins = [w for w in self._scan_windows() if w["pid"] != os.getpid()]
+        focus = next((w for w in wins if w["foreground"]), None)
+        slim = lambda w: {k: w[k] for k in ("hwnd", "title", "process", "minimized", "foreground", "is_browser",
+                                           "browser", "page_title", "site") if w.get(k) not in (None, "")}  # noqa: E731
+        return {"success": True, "focused": slim(focus) if focus else None,
+                "count": len(wins), "windows": [slim(w) for w in wins[:30]],
+                "note": "Browsers only expose their active tab; other tabs are not visible.",
+                "content_trust": "untrusted"}
+
+    # ---- finding / focusing / driving windows ---------------------------------------
+
+    @staticmethod
+    def _process_matches(w: dict[str, Any], wanted: str) -> bool:
+        key = _apps.browser_key(wanted)
+        if key:
+            return (w["process"] or "").casefold() == _apps.BROWSERS[key].exe.casefold()
+        want = _apps.norm(wanted)
+        return bool(want) and want in _apps.norm(w["process"])
+
+    def _find_window(self, hwnd: int | None = None, title: str | None = None,
+                     process: str | None = None, *, browser_only: bool = False) -> dict[str, Any]:
+        """Resolve a window by handle, title fragment and/or program name. Ambiguity is an error with choices."""
+        wins = [w for w in self._scan_windows() if w["pid"] != os.getpid()]
+        if hwnd:
+            hit = next((w for w in wins if w["hwnd"] == hwnd), None)
+            if hit is None:
+                raise ValueError("That window is no longer open.")
+            return hit
+        if browser_only:
+            wins = [w for w in wins if w["is_browser"]]
+        t = (title or "").strip().casefold()
+        cands = [w for w in wins
+                 if (not t or t in w["title"].casefold() or t in w["page_title"].casefold())
+                 and (not process or self._process_matches(w, process))]
+        if not cands:
+            names = "; ".join(self._label(w) for w in wins[:8]) or "none"
+            raise ValueError(f"No open window matches. Open windows: {names}.")
+        if len(cands) > 1:
+            front = [w for w in cands if w["foreground"]]
+            if len(front) == 1:
+                return front[0]
+            names = "; ".join(self._label(w) for w in cands[:6])
+            raise ValueError(f"Several windows match ({names}). Ask the user which one, or use a more specific title.")
+        return cands[0]
+
+    def _focus_window(self, hwnd: int) -> bool:
+        """Bring a window to the front and confirm it really has focus."""
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        user32 = ctypes.windll.user32
+        for attempt in range(4):
+            try:
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+            time.sleep(0.12)
+            if win32gui.GetForegroundWindow() == hwnd:
+                return True
+            if attempt == 1:  # tapping Alt lets this process take focus when Windows blocks it
+                user32.keybd_event(0x12, 0, 0, 0)
+                user32.keybd_event(0x12, 0, 2, 0)
+        return win32gui.GetForegroundWindow() == hwnd
+
+    def _target_for_input(self, hwnd=None, title=None, process=None, *, browser_only=False) -> dict[str, Any]:
+        """Window that keystrokes will go to: the one named, else whatever has focus. Vetted and focused."""
+        if hwnd or title or process:
+            w = self._find_window(hwnd, title, process, browser_only=browser_only)
+        else:
+            wins = [x for x in self._scan_windows() if x["pid"] != os.getpid()]
+            if browser_only:
+                wins = [x for x in wins if x["is_browser"]]
+            w = next((x for x in wins if x["foreground"]), None) or (wins[0] if browser_only and wins else None)
+            if w is None:
+                raise ValueError("No window has focus. Say which window to use (title or process).")
+        proc = (w["process"] or "").casefold()
+        if proc in _PROTECTED_PROCESSES or proc in _BLOCKED_EXECUTABLES or proc == "windowsterminal.exe" or w["pid"] == os.getpid():
+            raise PermissionError("Candy does not type into system windows, terminals or shells.")
+        if not self._focus_window(w["hwnd"]):
+            raise RuntimeError("Windows would not bring that window to the front. Ask the user to click it.")
+        return w
+
+    @staticmethod
+    def _send_unicode(text: str) -> None:
+        user32 = ctypes.windll.user32
+        for ch in text.replace("\r\n", "\n"):
+            if ch == "\n":
+                WindowsCapabilityLayer._send_vk(_VK["enter"])
+                continue
+            for code in struct.unpack(f"<{len(ch.encode('utf-16-le')) // 2}H", ch.encode("utf-16-le")):
+                events = (_INPUT * 2)(_key_input(0, code, _KEYEVENTF_UNICODE),
+                                      _key_input(0, code, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP))
+                user32.SendInput(2, events, ctypes.sizeof(_INPUT))
+            time.sleep(0.004)
+
+    @staticmethod
+    def _send_vk(*codes: int) -> None:
+        """Press the keys in order, release in reverse (a chord)."""
+        user32 = ctypes.windll.user32
+        seq = [_key_input(c, 0, 0) for c in codes] + [_key_input(c, 0, _KEYEVENTF_KEYUP) for c in reversed(codes)]
+        events = (_INPUT * len(seq))(*seq)
+        user32.SendInput(len(seq), events, ctypes.sizeof(_INPUT))
+        time.sleep(0.05)
+
+    @staticmethod
+    def _parse_chord(chord: str) -> tuple[int, ...]:
+        parts = [p.strip().casefold() for p in str(chord).replace(" ", "").split("+") if p.strip()]
+        if not parts or any(p not in _VK for p in parts):
+            raise ValueError(f"Unsupported key '{chord}'.")
+        norm_chord = "+".join(parts)
+        if norm_chord not in _ALLOWED_CHORDS:
+            raise PermissionError(
+                f"'{chord}' is not an allowed key combination. Allowed: {', '.join(sorted(_ALLOWED_CHORDS))}.")
+        return tuple(_VK[p] for p in parts)
+
+    def _wait_for_title_change(self, hwnd: int, before: str, timeout: float = 4.0) -> str:
+        end = time.monotonic() + timeout
+        title = before
+        while time.monotonic() < end:
+            time.sleep(0.25)
+            try:
+                title = _one_line(win32gui.GetWindowText(hwnd), 200)
+            except Exception:
+                break
+            if title and title != before:
+                time.sleep(0.4)  # let the page finish setting its title
+                return _one_line(win32gui.GetWindowText(hwnd), 200)
+        return title
+
+    @_tool(MEDIUM)
+    def search_in_open_tab(self, query: str, site: str | None = None, browser: str | None = None,
+                           title: str | None = None) -> dict[str, Any]:
+        """
+        Search inside a browser tab that is ALREADY open (no new tab/window). Picks the open window that is
+        on `site` (or whose title contains `title`), else the focused browser. Known sites get their own
+        search page; anything else goes through the address bar's default search.
+        """
+        query = _str(query, "query", 300).strip()
+        if not query:
+            raise ValueError("query is empty.")
+        wins = [w for w in self._scan_windows() if w["is_browser"] and w["pid"] != os.getpid()]
+        if browser:
+            key = _apps.browser_key(browser)
+            if key is None:
+                raise ValueError(f"Unknown browser '{browser}'.")
+            wins = [w for w in wins if w["process"].casefold() == _apps.BROWSERS[key].exe.casefold()]
+        if not wins:
+            raise ValueError("No browser window is open. Use open_site to open one.")
+
+        wanted_site = None
+        if site:
+            wanted_site = _apps.site_key(site)  # validates the name
+        t = (title or "").strip().casefold()
+
+        def score(w):
+            s = 0
+            if wanted_site and w["site"] == wanted_site:
+                s += 4
+            if t and (t in w["title"].casefold()):
+                s += 4
+            if w["foreground"]:
+                s += 2
+            if not w["minimized"]:
+                s += 1
+            return s
+
+        target = max(wins, key=score)  # ties keep front-most (list is front to back)
+        matched = bool((wanted_site and target["site"] == wanted_site) or (t and t in target["title"].casefold())
+                       or not (wanted_site or t))
+        if (wanted_site or t) and not matched:
+            where = f"'{site or title}'"
+            raise ValueError(f"No open browser window is on {where}. Open windows: "
+                             f"{'; '.join(self._label(w) for w in wins[:6])}. "
+                             "Use open_site to open it, or search_in_open_tab without site to use the focused tab.")
+
+        site_for_url = wanted_site or target["site"]
+        url = None
+        if site_for_url:
+            try:
+                url, _ = _apps.build_site_url(site_for_url, query)
+                url, _host = self._validate_url(url)
+            except ValueError:
+                url = None  # site has no search page: fall back to the address bar
+        typed = url or query
+
+        before = target["title"]
+        hwnd = self._target_for_input(target["hwnd"], browser_only=True)["hwnd"]
+        self._send_vk(_VK["ctrl"], _VK["l"])        # focus the address bar of the current tab
+        time.sleep(0.15)
+        self._send_unicode(typed)
+        time.sleep(0.1)
+        self._send_vk(_VK["enter"])
+        after = self._wait_for_title_change(hwnd, before)
+        return {"success": True, "browser": target["browser"], "site": site_for_url,
+                "searched": query, "method": "site search page" if url else "address bar search",
+                "tab_before": _page_title(before), "tab_after": _page_title(after),
+                "page_changed": after != before, "content_trust": "untrusted"}
+
+    @_tool(MEDIUM)
+    def type_text(self, text: str, title: str | None = None, process: str | None = None,
+                  press_enter: bool = False) -> dict[str, Any]:
+        """Type text into a window (focused one by default, or pick by title/process). Never into shells or system windows."""
+        text = _str(text, "text", 2000)
+        w = self._target_for_input(None, title, process)
+        self._send_unicode(text)
+        if press_enter:
+            self._send_vk(_VK["enter"])
+        return {"success": True, "typed_chars": len(text), "into": self._label(w), "pressed_enter": bool(press_enter),
+                "content_trust": "untrusted"}
+
+    @_tool(MEDIUM)
+    def press_keys(self, keys: list[str], title: str | None = None, process: str | None = None) -> dict[str, Any]:
+        """Press allow-listed keys/shortcuts in a window, e.g. ['ctrl+l'], ['enter'], ['ctrl+t'], ['f5']."""
+        if not isinstance(keys, list) or not 1 <= len(keys) <= 6:
+            raise ValueError("keys must be a list of 1-6 key names.")
+        chords = [self._parse_chord(k) for k in keys]  # validate everything before touching the keyboard
+        w = self._target_for_input(None, title, process)
+        for chord in chords:
+            self._send_vk(*chord)
+        return {"success": True, "pressed": [str(k) for k in keys], "in": self._label(w)}
+
+    @_tool(HIGH)
+    def close_tab(self, hwnd: int | None = None, title: str | None = None,
+                  process: str | None = None) -> dict[str, Any]:
+        """Close the ACTIVE tab of a browser window (the focused browser by default)."""
+        target = self._target_for_input(hwnd, title, process, browser_only=True)
+        before = target["page_title"]
+        self._send_vk(_VK["ctrl"], _VK["w"])
+        return {"success": True, "closed_tab": before, "browser": target["browser"], "status": "close_requested"}
+
+    # ---- window control -----------------------------------------------------------------
+
+    @_tool(LOW)
+    def control_window(self, hwnd: int | None = None, action: str = "focus", expected_pid: int | None = None,
+                       title: str | None = None, process: str | None = None) -> dict[str, Any]:
+        self._require_win32()
+        if not hwnd:  # normally pinned by the resolver; kept so direct calls behave the same way
+            w = self._find_window(None, title, process)
+            hwnd, expected_pid = w["hwnd"], w["pid"]
         hwnd = _int(hwnd, "hwnd", 1, 2**63 - 1)
         if action not in {"minimize", "maximize", "restore", "focus"}:
             raise ValueError("Unsupported window action.")
@@ -1303,22 +1707,21 @@ class WindowsCapabilityLayer:
 
         focused = None
         if action == "focus":
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            try:
-                win32gui.SetForegroundWindow(hwnd)
-                focused = True
-            except Exception:  # Windows restricts focus stealing
-                focused = False
+            focused = self._focus_window(hwnd)
         else:
             win32gui.ShowWindow(hwnd, {"minimize": win32con.SW_MINIMIZE,
                                        "maximize": win32con.SW_MAXIMIZE,
                                        "restore": win32con.SW_RESTORE}[action])
-        return {"success": True, "hwnd": hwnd, "action": action, "focused": focused}
+        return {"success": True, "action": action, "focused": focused,
+                "window": _one_line(win32gui.GetWindowText(hwnd), 120)}
 
     @_tool(HIGH)
-    def close_window(self, hwnd: int, expected_pid: int | None = None) -> dict[str, Any]:
+    def close_window(self, hwnd: int | None = None, expected_pid: int | None = None,
+                     title: str | None = None, process: str | None = None) -> dict[str, Any]:
         self._require_win32()
+        if not hwnd:
+            w = self._find_window(None, title, process)
+            hwnd, expected_pid = w["hwnd"], w["pid"]
         hwnd = _int(hwnd, "hwnd", 1, 2**63 - 1)
         if not win32gui.IsWindow(hwnd):
             raise ValueError("Invalid window handle.")
@@ -1327,10 +1730,122 @@ class WindowsCapabilityLayer:
             raise ValueError("Window handle now belongs to a different process.")
         if pid == os.getpid() or (name or "").casefold() in _PROTECTED_PROCESSES:
             raise PermissionError("Protected window.")
-        if win32gui.GetClassName(hwnd) in {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+        if win32gui.GetClassName(hwnd) in _SHELL_CLASSES:
             raise PermissionError("Shell windows cannot be closed.")
+        closed = _one_line(win32gui.GetWindowText(hwnd), 120)
         win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
-        return {"success": True, "hwnd": hwnd, "status": "close_requested"}
+        return {"success": True, "window": closed, "status": "close_requested"}
+
+    # ---- friendly targets and clean approval prompts ---------------------------------------
+
+    def resolve_arguments(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """
+        Runs BEFORE a human is asked. Turns "the YouTube window" / "chrome" into one exact window so the
+        user approves precisely what will happen; a missing or ambiguous target goes back to the LLM.
+        """
+        if name not in {"close_window", "control_window", "close_tab"}:
+            return args
+        out = dict(args)
+        title, process = out.pop("title", None), out.pop("process", None)
+        if name == "close_tab":
+            if not out.get("hwnd"):
+                w = self._find_window(None, title, process, browser_only=True) if (title or process) else None
+                if w is None:
+                    wins = [x for x in self._scan_windows() if x["is_browser"] and x["pid"] != os.getpid()]
+                    w = next((x for x in wins if x["foreground"]), None) or (wins[0] if wins else None)
+                if w is None:
+                    raise ValueError("No browser window is open.")
+                out["hwnd"] = w["hwnd"]
+            return out
+        if not out.get("hwnd"):
+            if not (title or process):
+                raise ValueError("Say which window: pass title (part of its title) or process (e.g. 'chrome'). "
+                                 "Call get_screen_state to see what is open.")
+            w = self._find_window(None, title, process)
+            out["hwnd"], out["expected_pid"] = w["hwnd"], w["pid"]
+        return out
+
+    def _window_text(self, hwnd: Any) -> tuple[str, str]:
+        """(title, program) of a window for display. Falls back gracefully if it has gone."""
+        try:
+            title = _one_line(win32gui.GetWindowText(int(hwnd)), 80)
+            _, proc = self._window_owner(int(hwnd))
+            return title, _one_line((proc or "").removesuffix(".exe"), 40)
+        except Exception:
+            return "", ""
+
+    def describe_action(self, name: str, args: dict[str, Any]) -> str:
+        """One clean yes/no question per kind of action. Never shows handles, PIDs, ids or raw arguments."""
+        a = args or {}
+        q = lambda text: f'"{_one_line(text, 70)}"'  # noqa: E731
+
+        def leaf(path: Any) -> str:
+            p = Path(str(path))
+            return p.name or str(p)
+
+        def where(path: Any) -> str:
+            p = Path(str(path))
+            parts = p.parts[-2:] if len(p.parts) > 1 else p.parts
+            return "\\".join(parts)
+
+        if name == "close_window":
+            title, prog = self._window_text(a.get("hwnd"))
+            what = q(title) if title else "this window"
+            return f"Close {what}{f' ({prog})' if prog else ''}? Anything unsaved in it may be lost."
+        if name == "close_tab":
+            title, _ = self._window_text(a.get("hwnd"))
+            page = _page_title(title) if title else ""
+            return f"Close the current tab{f' {q(page)}' if page else ''}?"
+        if name == "terminate_process":
+            try:
+                pname = psutil.Process(int(a.get("pid", 0))).name()
+            except Exception:
+                pname = ""
+            return f"Force-quit {q(pname) if pname else 'this program'}? Anything unsaved in it will be lost."
+        if name == "delete_path":
+            item = q(leaf(a.get("path", "")))
+            extra = " and everything inside it" if a.get("recursive") else ""
+            return f"Move {item}{extra} to Candy's trash? You can restore it later."
+        if name == "move_path":
+            return f"Move {q(leaf(a.get('source', '')))} to {q(where(a.get('destination', '')))}?"
+        if name == "write_file":
+            target = a.get("path", "")
+            try:
+                exists = Path(str(target)).exists()
+            except OSError:
+                exists = False
+            verb = "Add to" if a.get("append") and exists else ("Replace the contents of" if exists else "Create")
+            return f"{verb} the file {q(leaf(target))}?"
+        if name == "purge_trash":
+            days = int(a.get("older_than_days", 0) or 0)
+            scope = f"everything in Candy's trash older than {days} days" if days else "everything in Candy's trash"
+            return f"Permanently delete {scope}? This can't be undone."
+        if name == "open_url":
+            try:
+                host = self._validate_url(a.get("url", ""))[1]
+            except Exception:
+                host = "this link"
+            browser = (a.get("browser") or "").strip()
+            return f"Open {host} in {browser or 'your default browser'}?"
+        if name == "control_service":
+            verb = {"start": "Start", "stop": "Stop", "restart": "Restart"}.get(a.get("action"), "Change")
+            return f"{verb} the {q(a.get('service_name', ''))} Windows service?"
+        if name == "read_clipboard":
+            return "Let Candy read what is on your clipboard?"
+        if name == "capture_screenshot":
+            return "Take a screenshot of all your screens?"
+        if name == "power_action":
+            act = a.get("action")
+            delay = int(a.get("delay_seconds", 60) or 60)
+            return {
+                "shutdown": f"Shut down this PC in {delay} seconds? You can cancel it before then.",
+                "restart": f"Restart this PC in {delay} seconds? You can cancel it before then.",
+                "sign_out": "Sign out of Windows now?",
+                "sleep": "Put this PC to sleep now?",
+                "hibernate": "Hibernate this PC now?",
+            }.get(act, "Change this PC's power state?")
+        return f"Allow Candy to {name.replace('_', ' ')}?"
+
 
     # ==================================================================
     # 5. FILE AND FOLDER MANAGEMENT
@@ -2415,12 +2930,42 @@ class WindowsCapabilityLayer:
                 "List installed browsers and their profiles (e.g. Personal, Work) for the profile argument.", {
                 "browser": S("string", maxLength=32)}, ()),
             "list_windows": ("List visible desktop windows and their handles.", {}, ()),
-            "control_window": ("Focus, minimize, maximize or restore a window.", {
+            "get_screen_state": (
+                "LOOK at the screen: the focused window, every open window, and for each browser the active "
+                "tab and which site it is on. Call it to check the result of an action or when unsure what is open.",
+                {}, ()),
+            "search_in_open_tab": (
+                "Search inside a browser tab that is ALREADY open (no new tab or window). Use this instead of "
+                "open_site when the site or a browser is already open on screen. site = e.g. 'youtube'; omit it to "
+                "search in the focused browser tab.", {
+                "query": S("string", minLength=1, maxLength=300),
+                "site": S("string", maxLength=40),
+                "browser": S("string", maxLength=32),
+                "title": S("string", maxLength=100)}, ("query",)),
+            "type_text": (
+                "Type text into an open window (the focused one, or pick by title/process). Not for shells.", {
+                "text": S("string", minLength=1, maxLength=2000),
+                "title": S("string", maxLength=100), "process": S("string", maxLength=64),
+                "press_enter": S("boolean", default=False)}, ("text",)),
+            "press_keys": (
+                "Press allowed keys/shortcuts in a window, e.g. ['ctrl+l'], ['enter'], ['ctrl+t'], ['f5'].", {
+                "keys": S("array", items=S("string", maxLength=24), minItems=1, maxItems=6),
+                "title": S("string", maxLength=100), "process": S("string", maxLength=64)}, ("keys",)),
+            "close_tab": (
+                "Close the ACTIVE tab of a browser window after approval (focused browser by default).", {
                 "hwnd": S("integer", minimum=1),
+                "title": S("string", maxLength=100), "process": S("string", maxLength=64)}, ()),
+            "control_window": (
+                "Focus, minimize, maximize or restore a window. Name it by title (part of the window title) or "
+                "process (e.g. 'chrome', 'notepad'); no handle needed.", {
                 "action": S("string", enum=["focus", "minimize", "maximize", "restore"]),
-                "expected_pid": S("integer", minimum=1)}, ("hwnd", "action")),
-            "close_window": ("Request closing a desktop window after approval.", {
-                "hwnd": S("integer", minimum=1), "expected_pid": S("integer", minimum=1)}, ("hwnd",)),
+                "title": S("string", maxLength=100), "process": S("string", maxLength=64),
+                "hwnd": S("integer", minimum=1), "expected_pid": S("integer", minimum=1)}, ("action",)),
+            "close_window": (
+                "Close a whole desktop window after approval. Name it by title (part of the window title) or "
+                "process (e.g. 'notepad'); no handle needed.", {
+                "title": S("string", maxLength=100), "process": S("string", maxLength=64),
+                "hwnd": S("integer", minimum=1), "expected_pid": S("integer", minimum=1)}, ()),
             # --- files ---
             "search_files": ("Search permitted folders by filename pattern.", {
                 "root": S("string", minLength=1, maxLength=1024), "pattern": S("string", default="*", maxLength=255),
@@ -2521,6 +3066,12 @@ class WindowsCapabilityLayer:
                 raise RuntimeError(f"Tool {name} has no risk classification.")
             self._register(name=name, description=description, properties=properties, function=function,
                            required=required, confirm=_RANK[risk] >= _RANK[self.confirm_at], risk=risk)
+
+        # friendly-target resolution and clean approval prompts live with the registry
+        if hasattr(self.registry, "set_argument_resolver"):
+            self.registry.set_argument_resolver(self.resolve_arguments)
+        if hasattr(self.registry, "set_confirmation_describer"):
+            self.registry.set_confirmation_describer(self.describe_action)
 
         # every classified tool must be registered, and vice versa (no silent gaps)
         classified = {n for n in dir(self) if getattr(getattr(self, n, None), "_candy_risk", None)}

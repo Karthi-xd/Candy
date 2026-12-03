@@ -197,11 +197,14 @@ _SYNONYMS = {
     "copy": "clipboard copy", "website": "url site", "browser": "url site profile", "google": "url site",
     "youtube": "url site", "brave": "profile browser", "chrome": "profile browser",
     "edge": "profile browser", "profile": "profile browser", "account": "profile browser", "find": "search", "task": "process", "status": "system overview",
+    "tab": "tab browser site", "search": "search tab site", "type": "type text", "write": "type text",
+    "press": "keys press", "key": "keys press", "screen": "screen state windows", "see": "screen state",
+    "look": "screen state", "window": "window screen state", "current": "screen state tab",
     "health": "system", "performance": "system", "temp": "temp clean",
 }
 
 _DEFAULT_CORE_TOOLS = (
-    "get_system_overview,launch_application,open_site,open_url,list_installed_apps,"
+    "get_system_overview,launch_application,open_site,get_screen_state,search_in_open_tab,open_url,list_installed_apps,"
     "set_master_volume,media_control,check_internet,list_processes,open_path"
 )
 

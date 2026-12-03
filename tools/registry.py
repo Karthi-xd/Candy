@@ -610,6 +610,20 @@ def _check_signature(name, function, schema):
 
 _TOOL_KEYS = ("name", "description", "parameters", "function", "requires_confirmation")
 
+# wrong-but-common argument names LLMs send -> candidate real names (first one the tool declares wins)
+_ARG_ALIASES = {
+    "id": ("hwnd", "pid", "trash_id", "batch_id", "reminder_id"),
+    "window_id": ("hwnd",), "windowid": ("hwnd",), "handle": ("hwnd",), "window_handle": ("hwnd",),
+    "window": ("hwnd", "title"), "window_title": ("title",), "name": ("title", "service_name", "target"),
+    "app": ("process", "target"), "app_name": ("process", "target"), "application": ("process", "target"),
+    "process_name": ("process",), "process_id": ("pid",),
+    "file": ("path",), "file_path": ("path",), "filepath": ("path",), "filename": ("path", "filename"),
+    "folder": ("path",), "directory": ("path",), "dir": ("path",),
+    "src": ("source",), "from": ("source",), "dest": ("destination",), "to": ("destination",),
+    "q": ("query",), "search": ("query",), "search_query": ("query",), "keyword": ("query",),
+    "website": ("site",), "link": ("url",), "address": ("url",),
+}
+
 
 @dataclass(frozen=True)
 class Tool:
@@ -683,6 +697,34 @@ class ToolRegistry:
         self._coerce = bool(coerce)
         self._check_signatures = bool(check_signatures)
         self._confirm_callback = confirm_callback
+        self._describer = None      # (name, args) -> clean human sentence for the approval prompt
+        self._resolver = None       # (name, args) -> args with friendly names pinned to exact targets
+
+    # -- confirmation prompt / argument resolver hooks --------------------- #
+
+    def set_confirmation_describer(self, fn):
+        """fn(name, arguments) -> short plain-language question shown to the user for approval."""
+        self._describer = fn
+
+    def set_argument_resolver(self, fn):
+        """
+        fn(name, arguments) -> arguments. Runs after validation and BEFORE a human is asked, so
+        a friendly reference ("the YouTube window") is pinned to one exact target, and an
+        ambiguous or missing target goes back to the LLM instead of bothering the user.
+        """
+        self._resolver = fn
+
+    def describe_confirmation(self, name, arguments):
+        """Clean approval question for a tool call. Never raises and never exposes raw ids."""
+        text = None
+        if self._describer is not None:
+            try:
+                text = self._describer(name, dict(arguments or {}))
+            except Exception:  # a describer bug must never block or garble the prompt
+                log.exception("confirmation describer failed for %s", name)
+        if not isinstance(text, str) or not text.strip():
+            text = f"Allow Candy to {str(name).replace('_', ' ')}?"
+        return " ".join(text.split())
 
     # -- registration ------------------------------------------------------ #
 
@@ -862,9 +904,35 @@ class ToolRegistry:
             raise ToolValidationError(name, [("", "arguments must be a dictionary")])
         return arguments
 
+    @staticmethod
+    def _normalise_args(tool, args):
+        """
+        LLMs often send `id` / `window_id` / `file_path` instead of the schema's own name.
+        Map the usual suspects onto the real parameter, and drop stray extras that the
+        tool does not declare, rather than failing with "unexpected parameter(s): id".
+        """
+        props = (tool.parameters or {}).get("properties", {})
+        if not props or not isinstance(args, dict):
+            return args
+        out = dict(args)
+        for key in list(out):
+            if key in props:
+                continue
+            target = next((t for t in _ARG_ALIASES.get(key.casefold(), ()) if t in props and t not in out), None)
+            if target is not None:
+                out[target] = out.pop(key)
+        extras = [k for k in out if k not in props]
+        for key in extras:  # ignored on purpose: an undeclared extra never changes what the tool does
+            log.debug("tool '%s': ignoring undeclared argument %r", tool.name, key)
+            out.pop(key)
+        return out
+
     def _prepare(self, name, arguments, confirmed):
         tool = self._lookup(name)
-        args = tool._validate(self._as_dict(name, arguments))  # validate BEFORE asking a human
+        raw = self._normalise_args(tool, self._as_dict(name, arguments))
+        args = tool._validate(raw)  # validate BEFORE asking a human
+        if self._resolver is not None:
+            args = tool._validate(self._resolver(name, dict(args)))  # pin friendly targets, still pre-approval
 
         if tool.requires_confirmation and confirmed is not True:
             approved = (

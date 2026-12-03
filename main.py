@@ -39,6 +39,7 @@ def create_candy(on_event=None):
         registry=registry,
         on_event=on_event,
         stream=True,
+        context_provider=windows.screen_summary,
         chat_kwargs={
             "keep_alive": "30m",
             "options": {
@@ -73,11 +74,8 @@ def run_candy():
             streamed = printer.finish()
 
             if result["status"] == "confirmation_required":
-                print(f"\nCandy: {result['response']}")
-                print(f"Action: {result['tool']}")
-                print(f"Arguments: {result['arguments']}")
-
-                approval = input("Approve? (y/n): ").strip().lower()
+                print(f"\nCandy: {result.get('prompt') or result['response']}")
+                approval = input("(y/n): ").strip().lower()
 
                 if approval in {"y", "yes", "ok", "okay", "sure", "approve", "go", "yep", "yeah"}:
                     result = agent.approve_pending()
