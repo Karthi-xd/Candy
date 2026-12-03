@@ -67,6 +67,11 @@ from urllib.parse import urlparse
 import psutil
 
 try:
+    from . import apps as _apps
+except ImportError:  # executed outside the package
+    import apps as _apps
+
+try:
     import winreg
 except ImportError:  # keeps the module importable for tests on non-Windows
     winreg = None
@@ -421,6 +426,10 @@ class WindowsCapabilityLayer:
         self._stop = threading.Event()
         self._scheduler = threading.Thread(target=self._reminder_loop, name="candy-reminders", daemon=True)
         self._scheduler.start()
+
+        # ---- installed-app index (Start Menu, Store apps, registry); cached on disk ----
+        self._app_index = _apps.AppIndex(self.data_dir / "apps_index.json")
+        self._app_index.start_background_refresh()
 
         self._purge_expired_trash()
         self.register_tools()
@@ -948,39 +957,157 @@ class WindowsCapabilityLayer:
             cleaned.append(str(path))
         return cleaned
 
-    @_tool(MEDIUM)
-    def launch_application(self, target: str, arguments: list[str] | None = None) -> dict[str, Any]:
-        target = _str(target, "target", 128).strip()
-        key = target.casefold()
+    # ---- launching helpers -------------------------------------------------
 
-        if key in self.app_allowlist:
-            path = Path(self.app_allowlist[key])
-            admin_approved = True
-        else:
-            if any(ch in target for ch in "\\/:"):
-                raise PermissionError("Launch by app name only. Add full paths to app_allowlist.")
-            name = target if key.endswith(".exe") else target + ".exe"
-            if not re.fullmatch(r"[\w .\-+()]{1,128}", name):
-                raise ValueError("Invalid application name.")
-            path = self._find_app(name)
-            admin_approved = False
-
+    def _check_exe(self, path: Path, mode: str) -> Path:
+        """
+        mode: 'admin'      - listed in app_allowlist (full path chosen by the owner)
+              'registered' - found through the OS's own install records (Start Menu,
+                             Store, App Paths, Add/Remove Programs)
+              'path'       - found on PATH; must live in a trusted install directory
+        """
         path = path.resolve(strict=True)
         if path.suffix.casefold() != ".exe":
             raise PermissionError("Only .exe applications can be launched.")
         if path.name.casefold() in _BLOCKED_EXECUTABLES:
             raise PermissionError(f"{path.name} is blocked (shell, interpreter or system tool).")
-        if not admin_approved and not any(self._is_under(path, d) for d in self._trusted_install_dirs()):
+        if mode == "registered":
+            # Candy can write into these folders, so nothing in them may be started by name.
+            if any(self._is_under(path, r) for r in self.allowed_roots) or self._is_under(path, self.data_dir):
+                raise PermissionError("Programs inside Candy's file folders cannot be launched by name.")
+        elif mode == "path" and not any(self._is_under(path, d) for d in self._trusted_install_dirs()):
             raise PermissionError("Application is not in a trusted install location.")
+        return path
 
+    def _start_exe(self, path: Path, arguments, label: str) -> dict[str, Any]:
         args = self._validate_launch_args(arguments)
         process = subprocess.Popen(
-            [str(path), *args], shell=False, close_fds=True, cwd=str(Path.home()),
+            [str(path), *args], shell=False, close_fds=True,
+            cwd=str(path.parent),  # many apps/games load files relative to their own folder
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "DETACHED_PROCESS", 0),
         )
-        return {"success": True, "target": str(path), "pid": process.pid}
+        time.sleep(0.4)
+        code = process.poll()
+        if code not in (None, 0):
+            raise RuntimeError(f"{path.name} exited immediately (code {code}).")
+        return {"success": True, "launched": _one_line(label, 100), "method": "executable",
+                "target": str(path), "pid": process.pid}
+
+    def _launch_entry(self, entry, arguments) -> dict[str, Any]:
+        if _apps.is_blocked_app_name(entry.name):
+            raise PermissionError(f"{entry.name} is blocked (shell, interpreter or system tool).")
+
+        if entry.kind == "exe":
+            return self._start_exe(self._check_exe(Path(entry.target), "registered"), arguments, entry.name)
+
+        if entry.kind == "uwp":  # Microsoft Store app / game
+            if arguments:
+                raise ValueError("Store apps cannot take arguments.")
+            if not _apps.AUMID_RE.fullmatch(entry.target):
+                raise ValueError("Invalid Store app id.")
+            os.startfile("shell:AppsFolder\\" + entry.target)  # noqa: S606 - validated id
+            return {"success": True, "launched": _one_line(entry.name, 100), "method": "store_app"}
+
+        if entry.kind == "url":  # Steam / Epic / ... game shortcut
+            scheme = entry.target.split(":", 1)[0].casefold()
+            if arguments or scheme not in _apps.URL_SHORTCUT_SCHEMES:
+                raise PermissionError("This shortcut type cannot be launched.")
+            os.startfile(entry.target)  # noqa: S606 - scheme allow-listed
+            return {"success": True, "launched": _one_line(entry.name, 100), "method": "game_launcher"}
+
+        if entry.kind == "shortcut":
+            lnk = Path(entry.target)
+            if lnk.suffix.casefold() != ".lnk" or not any(
+                    self._is_under(lnk, r) for r in _apps.start_menu_roots()):
+                raise PermissionError("Only Start Menu shortcuts can be launched.")
+            if not lnk.is_file():
+                raise FileNotFoundError(f"Shortcut for {entry.name} no longer exists.")
+            if entry.exe:
+                exe = self._check_exe(Path(entry.exe), "registered")
+                if arguments:  # file arguments need the real executable
+                    return self._start_exe(exe, arguments, entry.name)
+            elif arguments:
+                raise ValueError("This shortcut cannot take file arguments.")
+            os.startfile(str(lnk))  # noqa: S606 - Start Menu shortcut, checked above
+            return {"success": True, "launched": _one_line(entry.name, 100), "method": "shortcut"}
+
+        raise ValueError("Unsupported application type.")
+
+    @_tool(MEDIUM)
+    def launch_application(self, target: str, arguments: list[str] | None = None) -> dict[str, Any]:
+        target = _str(target, "target", 128).strip()
+        key = target.casefold()
+
+        # 1. owner-approved full paths (unchanged)
+        if key in self.app_allowlist:
+            return self._start_exe(self._check_exe(Path(self.app_allowlist[key]), "admin"),
+                                   arguments, target)
+
+        # 2. by name only - never a path
+        if "\\" in target or "/" in target:
+            raise PermissionError("Launch by app name only (e.g. 'Spotify'), not by path.")
+        name = target.replace(":", " ")
+        if not re.fullmatch(r"[\w .\-+()&'!,]{1,128}", name):
+            raise ValueError("Invalid application name.")
+        if _apps.is_blocked_app_name(name):
+            raise PermissionError(f"{target} is blocked (shell, interpreter or system tool).")
+
+        # 3. browsers: resolved directly so "open brave" is always exact
+        bkey = _apps.browser_key(name)
+        if bkey:
+            try:
+                exe = self._check_exe(self._browser_exe(bkey), "registered")
+                return self._start_exe(exe, arguments, _apps.BROWSERS[bkey].display)
+            except FileNotFoundError:
+                pass  # not installed in a standard place: fall through to the index
+
+        # 4. everything installed (Start Menu, Store apps, desktop apps, game launchers)
+        for attempt in (1, 2):
+            match = self._app_index.resolve(name)
+            if match.entry is None:
+                break
+            if match.ambiguous:
+                options = ", ".join(f"'{e.name}'" for e in (match.entry, *match.alternatives))
+                raise ValueError(f"'{target}' matches several apps: {options}. "
+                                 "Ask the user which one, then call launch_application with that exact name.")
+            try:
+                return self._launch_entry(match.entry, arguments)
+            except FileNotFoundError:
+                if attempt == 2:
+                    raise
+                self._app_index.refresh()  # stale cache (app moved or uninstalled): rescan once
+
+        # 5. last resort: something on PATH in a trusted folder
+        exe_name = name if name.casefold().endswith(".exe") else name + ".exe"
+        try:
+            path = self._check_exe(self._find_app(exe_name), "path")
+            return self._start_exe(path, arguments, name)
+        except FileNotFoundError:
+            pass
+
+        close = self._app_index.suggest(name)
+        hint = f" Closest installed apps: {', '.join(repr(c) for c in close)}." if close else ""
+        raise FileNotFoundError(
+            f"No installed app matches '{target}'.{hint} Use list_installed_apps(query=...) to look, "
+            "or tell the user it does not appear to be installed. Do not search the file system for it.")
+
+    @_tool(READ)
+    def list_installed_apps(self, query: str = "", limit: int = 40, refresh: bool = False) -> dict[str, Any]:
+        """Installed applications Candy can launch by name (optionally filtered by a search term)."""
+        query = query if isinstance(query, str) else ""
+        limit = _int(limit, "limit", 1, 200)
+        if refresh:
+            self._app_index.refresh()
+        labels = {"uwp": "store app", "exe": "desktop app", "shortcut": "desktop app", "url": "game"}
+        entries = [e for e in self._app_index.search(_clean(query, 100), limit * 2)
+                   if not _apps.is_blocked_app_name(e.name)][:limit]
+        built = self._app_index.built_at
+        return {"success": True, "count": len(entries),
+                "apps": [{"name": _one_line(e.name, 100), "type": labels[e.kind]} for e in entries],
+                "last_scan": datetime.fromtimestamp(built).isoformat(timespec="seconds") if built else None,
+                "content_trust": "untrusted"}
 
     @_tool(MEDIUM)
     def open_path(self, path: str) -> dict[str, Any]:
@@ -1000,9 +1127,23 @@ class WindowsCapabilityLayer:
         os.startfile(str(folder))  # noqa: S606 - fixed, trusted locations
         return {"success": True, "opened": str(folder)}
 
-    @_tool(HIGH)
-    def open_url(self, url: str) -> dict[str, Any]:
-        """Open an http(s) URL in the default browser. HIGH because URLs can carry data out."""
+    # ---- browsers / URLs ------------------------------------------------------
+
+    def _browser_exe(self, key: str) -> Path:
+        exe = _apps.find_browser_exe(key, self._find_app)
+        if exe is None:
+            have = ", ".join(_apps.BROWSERS[k].display for k in _apps.installed_browsers(self._find_app))
+            raise FileNotFoundError(f"{_apps.BROWSERS[key].display} is not installed. "
+                                    f"Installed browsers: {have or 'none found'}.")
+        return exe
+
+    @staticmethod
+    def _browser_user_data(key: str) -> Path | None:
+        spec = _apps.BROWSERS[key]
+        local = os.environ.get("LOCALAPPDATA")
+        return Path(local) / spec.user_data if (local and spec.user_data) else None
+
+    def _validate_url(self, url: str) -> tuple[str, str]:
         url = _str(url, "url", 2048).strip()
         if _CTRL.search(url) or re.search(r"\s", url):
             raise ValueError("Invalid URL.")
@@ -1025,11 +1166,93 @@ class WindowsCapabilityLayer:
         except ValueError:
             pass
         if self.url_allowed_domains and not any(
-            host == d or host.endswith("." + d) for d in self.url_allowed_domains
-        ):
+                host == d or host.endswith("." + d) for d in self.url_allowed_domains):
             raise PermissionError("Domain is not in the allowed list.")
-        webbrowser.open(url, new=2)
-        return {"success": True, "host": host, "scheme": parsed.scheme}
+        return url, host
+
+    def _open_in_browser(self, url: str, browser: str | None, profile: str | None) -> dict[str, Any]:
+        """Open an already-validated URL in the default browser, or a chosen browser/profile."""
+        browser = (browser or "").strip() or None
+        profile = (profile or "").strip() or None
+        if not browser and not profile:
+            webbrowser.open(url, new=2)
+            return {"browser": "default", "profile": None}
+
+        key = _apps.browser_key(browser) if browser else _apps.default_browser_key()
+        if browser and key is None:
+            raise ValueError(f"Unknown browser '{browser}'. Supported: "
+                             f"{', '.join(b.display for b in _apps.BROWSERS.values())}.")
+        if key is None:
+            raise ValueError("Could not tell which browser is the default; pass browser (e.g. 'brave').")
+
+        spec = _apps.BROWSERS[key]
+        exe = self._check_exe(self._browser_exe(key), "registered")
+        argv = [str(exe)]
+        profile_label = None
+        if profile:
+            if not spec.chromium:
+                raise ValueError(f"Profiles are supported for Chrome, Brave, Edge and Vivaldi, not {spec.display}.")
+            user_data = self._browser_user_data(key)
+            profiles = _apps.chromium_profiles(user_data) if user_data else []
+            chosen, problem = _apps.match_profile(profile, profiles)
+            if chosen is None:
+                raise ValueError(problem)
+            # the flag is built here from a validated directory name - never taken from the caller
+            argv.append(f"--profile-directory={chosen.dir}")
+            profile_label = chosen.label
+        argv.append(url)
+
+        subprocess.Popen(
+            argv, shell=False, close_fds=True, cwd=str(exe.parent),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0),
+        )
+        return {"browser": spec.display, "profile": profile_label}
+
+    @_tool(HIGH)
+    def open_url(self, url: str, browser: str | None = None, profile: str | None = None) -> dict[str, Any]:
+        """Open any http(s) URL. HIGH because URLs can carry data out; prefer open_site for known sites."""
+        url, host = self._validate_url(url)
+        info = self._open_in_browser(url, browser, profile)
+        return {"success": True, "host": host, "scheme": urlparse(url).scheme, **info}
+
+    @_tool(MEDIUM)
+    def open_site(self, site: str, query: str | None = None, sort: str | None = None,
+                  browser: str | None = None, profile: str | None = None) -> dict[str, Any]:
+        """
+        Open a well-known website, or search it, in the default or a chosen browser/profile.
+        The host comes from a fixed catalogue and the query is URL-encoded, so no approval is needed.
+        """
+        query = _str(query, "query", 300).strip() if query else None
+        url, applied = _apps.build_site_url(_str(site, "site", 40), query, sort)
+        url, host = self._validate_url(url)
+        info = self._open_in_browser(url, browser, profile)
+        return {"success": True, "site": site, "host": host, "searched": bool(query),
+                "sort_applied": applied, **info}
+
+    @_tool(READ)
+    def list_browser_profiles(self, browser: str | None = None) -> dict[str, Any]:
+        """Installed browsers and the profiles (e.g. 'Personal', 'Work') inside each Chromium browser."""
+        browser = (browser or "").strip()
+        if browser and _apps.browser_key(browser) is None:
+            raise ValueError(f"Unknown browser '{browser}'.")
+        wanted = {_apps.browser_key(browser)} if browser else None
+        default = _apps.default_browser_key()
+        result = []
+        for key, exe in _apps.installed_browsers(self._find_app).items():
+            if wanted and key not in wanted:
+                continue
+            spec = _apps.BROWSERS[key]
+            user_data = self._browser_user_data(key)
+            profiles = _apps.chromium_profiles(user_data) if (spec.chromium and user_data) else []
+            result.append({
+                "browser": spec.display, "key": key, "is_default": key == default,
+                "supports_profiles": spec.chromium,
+                "profiles": [{"name": _one_line(p.label, 60), "account": _apps.mask_email(p.email)}
+                             for p in profiles],
+            })
+        return {"success": True, "browsers": result, "content_trust": "untrusted"}
 
     # ==================================================================
     # 4. WINDOW MANAGEMENT
@@ -2159,15 +2382,38 @@ class WindowsCapabilityLayer:
                 "pid": S("integer", minimum=5), "expected_create_time": S("number", minimum=0)},
                 ("pid", "expected_create_time")),
             # --- apps / windows ---
-            "launch_application": ("Launch an installed application by name (no shells, no flags; file arguments must be permitted paths).", {
+            "launch_application": (
+                "Launch any installed app or game by its plain name, e.g. 'Spotify', 'Hill Climb Racing', "
+                "'Word'. Searches the Start Menu, Microsoft Store apps and desktop apps (fuzzy match). "
+                "If it reports no match or several, call list_installed_apps. Never pass paths or flags.", {
                 "target": S("string", minLength=1, maxLength=128),
                 "arguments": S("array", items=S("string", maxLength=1024), maxItems=8, default=[])}, ("target",)),
+            "list_installed_apps": (
+                "List or search installed apps and games that launch_application can open.", {
+                "query": S("string", maxLength=100, default=""),
+                "limit": S("integer", minimum=1, maximum=200, default=40),
+                "refresh": S("boolean", default=False)}, ()),
             "open_path": ("Open a permitted folder or safe document type with its default app.", {
                 "path": S("string", minLength=1, maxLength=1024)}, ("path",)),
             "open_known_folder": ("Open a standard folder in Explorer.", {
                 "name": S("string", enum=_folders)}, ("name",)),
-            "open_url": ("Open an http(s) URL in the default browser after approval.", {
-                "url": S("string", minLength=1, maxLength=2048)}, ("url",)),
+            "open_site": (
+                "Open a well-known website (YouTube, Google, Gmail, Maps, Wikipedia, GitHub...) or search it, "
+                "optionally in a specific browser and profile. Use sort='latest' on YouTube for newest videos. "
+                "Do this in ONE call; do not launch the browser separately.", {
+                "site": S("string", enum=sorted(_apps.SITES)),
+                "query": S("string", maxLength=300),
+                "sort": S("string", enum=["latest", "relevance"]),
+                "browser": S("string", maxLength=32),
+                "profile": S("string", maxLength=64)}, ("site",)),
+            "open_url": (
+                "Open any other http(s) URL after approval, optionally in a specific browser and profile.", {
+                "url": S("string", minLength=1, maxLength=2048),
+                "browser": S("string", maxLength=32),
+                "profile": S("string", maxLength=64)}, ("url",)),
+            "list_browser_profiles": (
+                "List installed browsers and their profiles (e.g. Personal, Work) for the profile argument.", {
+                "browser": S("string", maxLength=32)}, ()),
             "list_windows": ("List visible desktop windows and their handles.", {}, ()),
             "control_window": ("Focus, minimize, maximize or restore a window.", {
                 "hwnd": S("integer", minimum=1),

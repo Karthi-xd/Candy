@@ -650,6 +650,19 @@ def _failure(exc):
     return {"ok": False, "error": err}
 
 
+_EXPECTED_ERRORS = (OSError, ValueError, TimeoutError)  # includes FileNotFound / Permission errors
+
+
+def _log_failure(name, exc):
+    """Expected refusals are one clean line; only genuine bugs get a traceback."""
+    if isinstance(exc, ToolConfirmationRequired):
+        log.debug("tool '%s' is waiting for approval", name)  # normal flow, not an error
+    elif isinstance(exc, (ToolError, *_EXPECTED_ERRORS)):
+        log.warning("tool '%s' did not run: %s: %s", name, type(exc).__name__, exc)
+    else:
+        log.error("tool '%s' crashed", name, exc_info=exc)
+
+
 class ToolRegistry:
     """
     Parameters
@@ -812,21 +825,15 @@ class ToolRegistry:
         """Never raises. Returns {"ok": True, "result": ...} or {"ok": False, "error": {...}}."""
         try:
             return {"ok": True, "result": self.execute(name, arguments, confirmed)}
-        except ToolError as exc:
-            log.warning("tool call rejected: %s", exc)
-            return _failure(exc)
         except Exception as exc:
-            log.exception("tool '%s' failed", name)
+            _log_failure(name, exc)
             return _failure(exc)
 
     async def aexecute_safe(self, name, arguments=None, confirmed=False):
         try:
             return {"ok": True, "result": await self.aexecute(name, arguments, confirmed)}
-        except ToolError as exc:
-            log.warning("tool call rejected: %s", exc)
-            return _failure(exc)
         except Exception as exc:
-            log.exception("tool '%s' failed", name)
+            _log_failure(name, exc)
             return _failure(exc)
 
     # -- internals --------------------------------------------------------- #

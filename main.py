@@ -77,9 +77,9 @@ def run_candy():
                 print(f"Action: {result['tool']}")
                 print(f"Arguments: {result['arguments']}")
 
-                approval = input("Approve? (yes/no): ").strip().lower()
+                approval = input("Approve? (y/n): ").strip().lower()
 
-                if approval == "yes":
+                if approval in {"y", "yes", "ok", "okay", "sure", "approve", "go", "yep", "yeah"}:
                     result = agent.approve_pending()
                 else:
                     result = agent.reject_pending()

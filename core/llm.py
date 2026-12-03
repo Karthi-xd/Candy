@@ -187,21 +187,22 @@ _STOP_WORDS = {
 _SYNONYMS = {
     "ram": "memory", "memory": "ram", "cpu": "processor", "battery": "power",
     "wifi": "network", "internet": "network online", "ip": "network", "disk": "storage",
-    "drive": "storage", "space": "storage", "app": "application launch",
+    "drive": "storage", "space": "storage", "app": "application launch installed",
     "application": "launch", "open": "launch", "start": "launch", "run": "launch",
     "close": "terminate close", "kill": "terminate", "quit": "terminate",
     "sound": "volume", "mute": "volume", "music": "media", "song": "media",
     "play": "media", "pause": "media", "screenshot": "capture", "remind": "reminder",
     "note": "notes", "file": "files", "folder": "path", "delete": "trash",
     "shutdown": "power", "restart": "power", "sleep": "power", "paste": "clipboard",
-    "copy": "clipboard copy", "website": "url", "browser": "url", "google": "url",
-    "youtube": "url", "find": "search", "task": "process", "status": "system overview",
+    "copy": "clipboard copy", "website": "url site", "browser": "url site profile", "google": "url site",
+    "youtube": "url site", "brave": "profile browser", "chrome": "profile browser",
+    "edge": "profile browser", "profile": "profile browser", "account": "profile browser", "find": "search", "task": "process", "status": "system overview",
     "health": "system", "performance": "system", "temp": "temp clean",
 }
 
 _DEFAULT_CORE_TOOLS = (
-    "get_system_overview,launch_application,open_url,set_master_volume,"
-    "media_control,check_internet,list_processes,open_path"
+    "get_system_overview,launch_application,open_site,open_url,list_installed_apps,"
+    "set_master_volume,media_control,check_internet,list_processes,open_path"
 )
 
 
