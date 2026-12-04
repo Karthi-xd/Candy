@@ -610,6 +610,31 @@ def _check_signature(name, function, schema):
 
 _TOOL_KEYS = ("name", "description", "parameters", "function", "requires_confirmation")
 
+_ENUM_SYNONYMS = {
+    "minimise": "minimize", "min": "minimize", "minimized": "minimize", "hide": "minimize",
+    "maximise": "maximize", "max": "maximize", "maximized": "maximize", "fullscreen": "maximize",
+    "full screen": "maximize", "bring to front": "focus", "activate": "focus", "switch": "focus",
+    "show": "restore", "unminimize": "restore", "unminimise": "restore", "normal": "restore",
+    "volumeup": "volume_up", "volume up": "volume_up", "volumedown": "volume_down", "volume down": "volume_down",
+    "playpause": "play_pause", "play pause": "play_pause", "play": "play_pause", "pause": "play_pause",
+    "next track": "next", "previous track": "previous", "prev": "previous",
+}
+
+
+def _match_enum(value, options):
+    """Best-effort repair of a near-miss enum value; returns the value unchanged if nothing fits."""
+    text = value.strip()
+    by_fold = {str(o).casefold(): o for o in options}
+    for candidate in (text.casefold(), text.casefold().replace(" ", "_"), text.casefold().replace("-", "_")):
+        if candidate in by_fold:
+            return by_fold[candidate]
+    mapped = _ENUM_SYNONYMS.get(text.casefold())
+    if mapped in options:
+        return mapped
+    close = difflib.get_close_matches(text.casefold(), list(by_fold), n=1, cutoff=0.75)
+    return by_fold[close[0]] if close else value
+
+
 # wrong-but-common argument names LLMs send -> candidate real names (first one the tool declares wins)
 _ARG_ALIASES = {
     "id": ("hwnd", "pid", "trash_id", "batch_id", "reminder_id"),
@@ -921,6 +946,11 @@ class ToolRegistry:
             target = next((t for t in _ARG_ALIASES.get(key.casefold(), ()) if t in props and t not in out), None)
             if target is not None:
                 out[target] = out.pop(key)
+        for key, value in list(out.items()):  # "minimise" / "Maximize " / "full screen" -> the schema's enum value
+            spec = props.get(key)
+            options = spec.get("enum") if isinstance(spec, dict) else None
+            if options and isinstance(value, str) and value not in options:
+                out[key] = _match_enum(value, options)
         extras = [k for k in out if k not in props]
         for key in extras:  # ignored on purpose: an undeclared extra never changes what the tool does
             log.debug("tool '%s': ignoring undeclared argument %r", tool.name, key)

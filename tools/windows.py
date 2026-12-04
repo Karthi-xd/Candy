@@ -77,13 +77,93 @@ try:
 except ImportError:  # keeps the module importable for tests on non-Windows
     winreg = None
 
-try:
-    import win32con
-    import win32gui
-    import win32process
-    import win32service
-except ImportError:
-    win32con = win32gui = win32process = win32service = None
+def _optional(name):
+    try:
+        return __import__(name)
+    except Exception:  # missing OR broken install: never stop Candy from starting
+        return None
+
+
+win32con = _optional("win32con")
+win32gui = _optional("win32gui")
+win32process = _optional("win32process")
+win32service = _optional("win32service")
+
+if os.name == "nt":
+    from ctypes import wintypes as _w
+
+    class _Con:
+        SW_MINIMIZE, SW_MAXIMIZE, SW_RESTORE, WM_CLOSE, CF_UNICODETEXT = 6, 3, 9, 0x0010, 13
+
+    class _Gui:
+        """Dependency-free stand-in for the parts of pywin32's win32gui that Candy uses (ctypes only)."""
+
+        def __init__(self):
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            H = ctypes.c_void_p
+            u.IsWindowVisible.argtypes = u.IsIconic.argtypes = u.IsWindow.argtypes = [H]
+            u.GetWindowTextLengthW.argtypes = [H]
+            u.GetWindowTextW.argtypes = [H, _w.LPWSTR, ctypes.c_int]
+            u.GetClassNameW.argtypes = [H, _w.LPWSTR, ctypes.c_int]
+            u.GetWindowRect.argtypes = [H, ctypes.POINTER(_w.RECT)]
+            u.ShowWindow.argtypes = [H, ctypes.c_int]
+            u.SetForegroundWindow.argtypes = [H]
+            u.PostMessageW.argtypes = [H, _w.UINT, _w.WPARAM, _w.LPARAM]
+            u.GetForegroundWindow.restype = H
+            u.GetWindowThreadProcessId.argtypes = [H, ctypes.POINTER(_w.DWORD)]
+            self._u = u
+            self._enum_type = ctypes.WINFUNCTYPE(_w.BOOL, H, _w.LPARAM)
+            u.EnumWindows.argtypes = [self._enum_type, _w.LPARAM]
+
+        def EnumWindows(self, callback, extra):
+            def thunk(hwnd, _):
+                try:
+                    callback(hwnd or 0, extra)
+                except Exception:
+                    pass
+                return True
+            self._u.EnumWindows(self._enum_type(thunk), 0)
+
+        def IsWindowVisible(self, h): return bool(self._u.IsWindowVisible(h))
+        def IsIconic(self, h): return bool(self._u.IsIconic(h))
+        def IsWindow(self, h): return bool(self._u.IsWindow(h))
+        def GetForegroundWindow(self): return self._u.GetForegroundWindow() or 0
+
+        def GetWindowText(self, h):
+            n = self._u.GetWindowTextLengthW(h)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            self._u.GetWindowTextW(h, buf, n + 1)
+            return buf.value
+
+        def GetClassName(self, h):
+            buf = ctypes.create_unicode_buffer(256)
+            self._u.GetClassNameW(h, buf, 256)
+            return buf.value
+
+        def GetWindowRect(self, h):
+            r = _w.RECT()
+            self._u.GetWindowRect(h, ctypes.byref(r))
+            return r.left, r.top, r.right, r.bottom
+
+        def ShowWindow(self, h, cmd): return self._u.ShowWindow(h, cmd)
+
+        def SetForegroundWindow(self, h):
+            if not self._u.SetForegroundWindow(h):
+                raise OSError("SetForegroundWindow refused")
+
+        def PostMessage(self, h, msg, w, l): self._u.PostMessageW(h, msg, w, l)
+
+    class _Proc:
+        @staticmethod
+        def GetWindowThreadProcessId(h):
+            pid = _w.DWORD(0)
+            tid = ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pid))
+            return tid, pid.value
+
+    # use pywin32 when present, otherwise the built-in ctypes version: window tools always work
+    win32gui = win32gui or _Gui()
+    win32con = win32con or _Con()
+    win32process = win32process or _Proc()
 
 log = logging.getLogger("candy.windows")
 
@@ -2431,9 +2511,56 @@ class WindowsCapabilityLayer:
     # 10. CLIPBOARD
     # ==================================================================
 
+    class _CtypesClipboard:
+        """Minimal clipboard access when pywin32's win32clipboard is not installed."""
+        def __init__(self):
+            u = ctypes.WinDLL("user32", use_last_error=True)
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            u.GetClipboardData.restype = ctypes.c_void_p
+            u.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+            u.SetClipboardData.restype = ctypes.c_void_p
+            k.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+            k.GlobalAlloc.restype = ctypes.c_void_p
+            k.GlobalLock.argtypes = [ctypes.c_void_p]
+            k.GlobalLock.restype = ctypes.c_void_p
+            k.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            u.OpenClipboard.argtypes = [ctypes.c_void_p]
+            self.u, self.k = u, k
+
+        def OpenClipboard(self):
+            if not self.u.OpenClipboard(None):
+                raise OSError("busy")
+
+        def CloseClipboard(self): self.u.CloseClipboard()
+        def EmptyClipboard(self): self.u.EmptyClipboard()
+        def RegisterClipboardFormat(self, name): return self.u.RegisterClipboardFormatW(name)
+        def IsClipboardFormatAvailable(self, fmt): return bool(self.u.IsClipboardFormatAvailable(fmt))
+
+        def GetClipboardData(self, fmt):
+            handle = self.u.GetClipboardData(fmt)
+            if not handle:
+                return ""
+            ptr = self.k.GlobalLock(handle)
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                self.k.GlobalUnlock(handle)
+
+        def SetClipboardText(self, text, fmt=13):
+            data = (text + "\0").encode("utf-16-le")
+            handle = self.k.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
+            ptr = self.k.GlobalLock(handle)
+            ctypes.memmove(ptr, data, len(data))
+            self.k.GlobalUnlock(handle)
+            if not self.u.SetClipboardData(fmt, handle):
+                raise OSError("could not set clipboard")
+
     @contextmanager
     def _clipboard(self):
-        import win32clipboard
+        try:
+            import win32clipboard
+        except ImportError:
+            win32clipboard = self._CtypesClipboard()
         for attempt in range(6):
             try:
                 win32clipboard.OpenClipboard()
@@ -2503,7 +2630,14 @@ class WindowsCapabilityLayer:
     # ==================================================================
 
     def _notify(self, title: str, message: str) -> None:
-        from winotify import Notification
+        try:
+            from winotify import Notification
+        except ImportError:  # no winotify: show a small non-blocking message box instead
+            t, m = _one_line(title, 128), _one_line(message, 500)
+            threading.Thread(
+                target=lambda: ctypes.windll.user32.MessageBoxW(0, m, t, 0x40 | 0x1000),  # info + topmost
+                daemon=True).start()
+            return
         Notification(app_id="Candy Assistant", title=_one_line(title, 128),
                      msg=_one_line(message, 500)).show()
 
@@ -2544,14 +2678,37 @@ class WindowsCapabilityLayer:
             volume = _num(volume, "volume", 0, 100)
         if muted is not None and not isinstance(muted, bool):
             raise ValueError("muted must be boolean.")
-        with self._com():
-            endpoint = self._endpoint_volume()
-            if volume is not None:
-                endpoint.SetMasterVolumeLevelScalar(volume / 100.0, None)
-            if muted is not None:
-                endpoint.SetMute(1 if muted else 0, None)
-            return {"success": True, "volume": round(endpoint.GetMasterVolumeLevelScalar() * 100),
-                    "muted": bool(endpoint.GetMute())}
+        try:
+            with self._com():
+                endpoint = self._endpoint_volume()
+                if volume is not None:
+                    endpoint.SetMasterVolumeLevelScalar(volume / 100.0, None)
+                if muted is not None:
+                    endpoint.SetMute(1 if muted else 0, None)
+                return {"success": True, "volume": round(endpoint.GetMasterVolumeLevelScalar() * 100),
+                        "muted": bool(endpoint.GetMute())}
+        except ImportError:
+            return self._volume_with_keys(volume, muted)  # comtypes / pycaw not installed
+
+    def _volume_with_keys(self, volume: float | None, muted: bool | None) -> dict[str, Any]:
+        """
+        Fallback with no extra packages: the volume keys move 2% per press, so pressing down 50 times
+        reaches 0 and up 50 times reaches 100 - exact for any target. Mute can only be toggled.
+        """
+        press = lambda vk: (self._send_vk(vk), time.sleep(0.004))  # noqa: E731
+        note = "Used the volume keys (install comtypes and pycaw for exact readings)."
+        result: dict[str, Any] = {"success": True, "method": "volume keys", "note": note}
+        if volume is not None:
+            for _ in range(50):
+                press(_MEDIA_KEYS["volume_down"])
+            for _ in range(round(volume / 2)):
+                press(_MEDIA_KEYS["volume_up"])
+            result["volume"] = int(round(volume / 2) * 2)
+        if muted is not None:
+            press(_MEDIA_KEYS["mute"])
+            result["mute_toggled"] = True
+            result["note"] += " Mute was toggled; the current mute state could not be read."
+        return result
 
     @_tool(LOW)
     def media_control(self, action: str) -> dict[str, Any]:

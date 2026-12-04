@@ -1,7 +1,54 @@
-from core.llm import CandyLLM
-from core.agents import CandyAgent
-from tools.registry import ToolRegistry
-from tools.windows import WindowsCapabilityLayer
+import importlib.util
+import logging
+import subprocess
+import sys
+
+# Tracebacks go to a log file, not the chat window. Errors are still handed to Candy and reported plainly.
+logging.basicConfig(
+    filename="candy.log", level=logging.WARNING, encoding="utf-8",
+    format="%(asctime)s %(name)s %(levelname)s %(message)s",
+)
+
+# import name -> (pip package, what it enables). Required ones stop Candy from starting.
+_REQUIRED = {
+    "psutil": ("psutil", "system and process tools"),
+    "openai": ("openai", "Gemini connection"),
+    "ollama": ("ollama", "offline model"),
+    "dotenv": ("python-dotenv", ".env settings"),
+}
+_OPTIONAL = {
+    "win32gui": ("pywin32", "clipboard, services (windows work without it)"),
+    "comtypes": ("comtypes", "exact volume control"),
+    "pycaw": ("pycaw", "exact volume control"),
+    "winotify": ("winotify", "toast notifications"),
+    "PIL": ("pillow", "screenshots"),
+}
+
+
+def check_dependencies():
+    """Offer to install anything missing, so tools do not fail halfway through a request."""
+    def missing(group):
+        return {pip: why for mod, (pip, why) in group.items() if importlib.util.find_spec(mod) is None}
+
+    need, nice = missing(_REQUIRED), missing(_OPTIONAL)
+    if not (need or nice):
+        return
+    packages = sorted({*need, *nice})
+    print("\nSome packages Candy uses are not installed in this Python:")
+    for pip, why in {**need, **nice}.items():
+        print(f"  - {pip}: {why}")
+    try:
+        answer = input(f"Install them now with pip? (y/n): ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer in {"y", "yes"}:
+        code = subprocess.call([sys.executable, "-m", "pip", "install", *packages])
+        print("Installed.\n" if code == 0 else "pip reported a problem; Candy will use fallbacks where it can.\n")
+    elif need:
+        print(f"Required packages missing; run: {sys.executable} -m pip install {' '.join(need)}")
+        sys.exit(1)
+    else:
+        print("Skipping. Candy will use built-in fallbacks (for example the volume keys).\n")
 
 
 class LivePrinter:
@@ -27,7 +74,12 @@ class LivePrinter:
 
 
 def create_candy(on_event=None):
-    registry = ToolRegistry()
+    from core.llm import CandyLLM
+    from core.agents import CandyAgent
+    from tools.registry import ToolRegistry
+    from tools.windows import WindowsCapabilityLayer
+
+    registry = ToolRegistry(coerce=True)  # "5" -> 5, "true" -> True: forgive sloppy model output
     windows = WindowsCapabilityLayer(registry)
     # Models come from .env (GEMINI_MODEL / GEMINI_FALLBACK_MODELS / OLLAMA_MODEL).
     # Do NOT pass an Ollama model name here: it would be sent to Gemini.
@@ -53,6 +105,7 @@ def create_candy(on_event=None):
 
 
 def run_candy():
+    check_dependencies()
     printer = LivePrinter()
     agent, windows = create_candy(on_event=printer)
 
