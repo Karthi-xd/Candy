@@ -51,7 +51,7 @@ FOLLOW_UP_SECONDS = _env("CANDY_FOLLOW_UP", 20.0, float)  # no wake word needed 
 # Leave unset for the built-in default; set to override. Higher = stricter.
 SPEAKER_THRESHOLD = _env("CANDY_SPEAKER_THRESHOLD", None, float)
 DEFAULT_SPEAKER_THRESHOLD = 0.45
-ENROLL_SECONDS = _env("CANDY_ENROLL_SECONDS", 20.0, float)
+ENROLL_SECONDS = _env("CANDY_ENROLL_SECONDS", 90.0, float)  # more speech = a sturdier voiceprint
 
 # --- speaking -------------------------------------------------------------
 DEFAULT_PIPER_VOICE = _env("CANDY_PIPER_VOICE", "en_US-lessac-medium")

@@ -49,7 +49,7 @@ def main():
         if not config.VOICEPRINT.exists():
             from . import enroll
 
-            if input("Candy doesn't know your voice yet. Teach it now (about 20 seconds)? [Y/n] ").strip().lower() in {"", "y", "yes"}:
+            if input("Candy doesn't know your voice yet. Teach it now (about a minute or two of talking)? [Y/n] ").strip().lower() in {"", "y", "yes"}:
                 enroll.run(mic, embedder, debug=args.debug)
             else:
                 sys.exit("Voice commands need a voiceprint. Run: python -m voice.enroll")

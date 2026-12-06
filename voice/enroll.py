@@ -1,4 +1,5 @@
-"""Teach Candy your voice in about 20 seconds of normal talking:  python -m voice.enroll
+"""Teach Candy your voice with a minute or two of normal talking:  python -m voice.enroll
+(change the length with --seconds 120)
 
 No script to read, nothing to tune. Talk about anything. Run with --add later to teach it a
 second microphone or a different room (it merges with what Candy already knows).
@@ -15,7 +16,8 @@ from .speaker import Embedder, SpeakerVerifier, dominant_cluster, save_voiceprin
 
 IDEAS = (
     "Talk the way you normally do to Candy: tell her about your day, describe what is on your desk,\n"
-    "or just read something nearby out loud. Vary your tone a little; no need to be careful."
+    "or just read something nearby out loud (an article, a book, your messages). Vary your tone a little;\n"
+    "no need to be careful. Pauses are fine: only the time you are actually speaking counts."
 )
 MIN_CLIP_SECONDS = 1.0
 MIN_MAIN_SPEAKER = 0.75  # at least this share of the recording must be one consistent voice
@@ -54,11 +56,13 @@ def build_embeddings(embedder: Embedder, clips: list[np.ndarray]) -> tuple[list[
     return [e for e, keep in zip(embeddings, mask) if keep], float(mask.mean())
 
 
-def run(mic: Microphone, embedder: Embedder, add: bool = False, debug: bool = False) -> bool:
+def run(mic: Microphone, embedder: Embedder, add: bool = False, debug: bool = False,
+        seconds: float | None = None) -> bool:
+    seconds = seconds or config.ENROLL_SECONDS
     print(f"\n{IDEAS}\n")
     while True:
-        input(f"Press Enter, then talk for about {int(config.ENROLL_SECONDS)} seconds...")
-        embeddings, share = build_embeddings(embedder, record(mic, config.ENROLL_SECONDS))
+        input(f"Press Enter, then talk for about {int(seconds)} seconds...")
+        embeddings, share = build_embeddings(embedder, record(mic, seconds))
         if len(embeddings) < 4:
             print("  That was too quiet or too short. Check your microphone and try again.\n")
             continue
@@ -97,6 +101,7 @@ def self_check(mic: Microphone, embedder: Embedder, debug: bool = False) -> bool
 def main():
     parser = argparse.ArgumentParser(description="Teach Candy your voice.")
     parser.add_argument("--add", action="store_true", help="add to your existing voiceprint instead of replacing it")
+    parser.add_argument("--seconds", type=float, default=None, help="how long to record (default 90)")
     parser.add_argument("--debug", action="store_true", help="show technical details")
     args = parser.parse_args()
     apply_devices(Settings.load())
@@ -106,7 +111,7 @@ def main():
     except Exception as error:
         sys.exit(f"Voice setup failed: {error}\nHave you run: python -m voice.setup_models ?")
     try:
-        run(mic, embedder, add=args.add, debug=args.debug)
+        run(mic, embedder, add=args.add, debug=args.debug, seconds=args.seconds)
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled. Nothing was changed.")
 

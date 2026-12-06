@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 BORDERLINE_MARGIN = 0.15   # below the threshold, down to here, you can still be recognised
 LEARN_MARGIN = 0.12        # only utterances this far above the threshold teach the voiceprint
 MAX_ADAPTIVE = 40
-MAX_ENROLL = 80
+MAX_ENROLL = 240
 SHORT_SECONDS = 0.5        # shorter than this cannot be verified at all
 
 
