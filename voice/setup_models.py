@@ -1,9 +1,9 @@
 """Download every model once:  python -m voice.setup_models"""
-import subprocess
-import sys
 import urllib.request
 
 from . import config
+from .engines import kokoro_installed
+from .settings import Settings
 
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 
@@ -18,25 +18,29 @@ def fetch(url, path):
 
 
 def main():
+    from .voices import download_kokoro, download_piper
+
     config.MODELS.mkdir(parents=True, exist_ok=True)
-    (config.ROOT / ".gitignore").write_text("models/\ndata/\n", encoding="utf-8")
+    gitignore = config.ROOT / ".gitignore"
+    if not gitignore.exists():  # keeps models and your voiceprint out of git
+        gitignore.write_text("models/\ndata/\n", encoding="utf-8")
     fetch(f"{RELEASES}/speaker-recongition-models/{config.SPEAKER_MODEL.name}", config.SPEAKER_MODEL)
     fetch(f"{RELEASES}/asr-models/silero_vad.onnx", config.VAD_MODEL)
 
-    voice = config.MODELS / f"{config.PIPER_VOICE}.onnx"
-    if not voice.exists():
-        try:
-            import piper_tts  # noqa: F401
-            module = "piper_tts.download_voices"
-        except ImportError:
-            module = "piper.download_voices"
-        subprocess.check_call([sys.executable, "-m", module, config.PIPER_VOICE,
-                               "--download-dir", str(config.MODELS)])
+    settings = Settings.load()  # fetch the voice you chose (or the default if you haven't yet)
+    if settings.engine == "kokoro":
+        if not kokoro_installed():
+            download_kokoro()
+    elif not (config.MODELS / f"{settings.voice}.onnx").exists():
+        print(f"Downloading voice {settings.voice}...")
+        download_piper(settings.voice)
 
     print(f"Preparing Whisper {config.WHISPER_MODEL}...")
-    from .pipeline import WhisperSTT
+    from .stt import WhisperSTT
+
     WhisperSTT()
-    print("All models ready.")
+    print("All models ready. Next: python -m voice.enroll   (then python -m voice)")
+    print("Want a different voice for Candy?  python -m voice.voices")
 
 
 if __name__ == "__main__":
