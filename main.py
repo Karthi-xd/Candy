@@ -15,7 +15,9 @@ _REQUIRED = {
     "openai": ("openai", "Gemini connection"),
     "ollama": ("ollama", "offline model"),
     "dotenv": ("python-dotenv", ".env settings"),
+    "aiohttp": ("aiohttp", "orb UI server"),          # NEW
 }
+
 _OPTIONAL = {
     "win32gui": ("pywin32", "clipboard, services (windows work without it)"),
     "comtypes": ("comtypes", "exact volume control"),
@@ -33,6 +35,7 @@ def check_dependencies():
     need, nice = missing(_REQUIRED), missing(_OPTIONAL)
     if not (need or nice):
         return
+
     packages = sorted({*need, *nice})
     print("\nSome packages Candy uses are not installed in this Python:")
     for pip, why in {**need, **nice}.items():
@@ -41,6 +44,7 @@ def check_dependencies():
         answer = input(f"Install them now with pip? (y/n): ").strip().lower()
     except EOFError:
         answer = "n"
+
     if answer in {"y", "yes"}:
         code = subprocess.call([sys.executable, "-m", "pip", "install", *packages])
         print("Installed.\n" if code == 0 else "pip reported a problem; Candy will use fallbacks where it can.\n")
@@ -69,7 +73,7 @@ class LivePrinter:
         was_active = self.active
         if was_active:
             print("\n")
-            self.active = False
+        self.active = False
         return was_active
 
 
@@ -81,6 +85,7 @@ def create_candy(on_event=None):
 
     registry = ToolRegistry(coerce=True)  # "5" -> 5, "true" -> True: forgive sloppy model output
     windows = WindowsCapabilityLayer(registry)
+
     # Models come from .env (GEMINI_MODEL / GEMINI_FALLBACK_MODELS / OLLAMA_MODEL).
     # Do NOT pass an Ollama model name here: it would be sent to Gemini.
     llm = CandyLLM()
@@ -100,14 +105,25 @@ def create_candy(on_event=None):
             },
         },
     )
-
     return agent, windows
 
 
 def run_candy():
     check_dependencies()
+
+    # NEW: the UI comes up first, before the (slow) model/agent setup.
+    from core.ui_bridge import UIBridge
+    ui = UIBridge()
+    ui.start()                                   # serves ui/ and opens the browser
+    ui.send({"type": "state", "value": "idle"})
+
     printer = LivePrinter()
-    agent, windows = create_candy(on_event=printer)
+
+    def on_event(event: dict):
+        printer(event)                           # terminal (unchanged)
+        ui.send(event)                           # NEW: orb gets every Candy event too
+
+    agent, windows = create_candy(on_event=on_event)
 
     print("\nCandy is online. Type 'exit' to quit.")
     print(f"{len(agent.registry.get_available_tools())} tools loaded.\n")
@@ -115,26 +131,28 @@ def run_candy():
     while True:
         try:
             user_input = input("You: ").strip()
-
             if user_input.lower() in {"exit", "quit"}:
                 print("Candy: Shutting down.")
                 break
-
             if not user_input:
                 continue
 
+            ui.send({"type": "state", "value": "thinking"})   # NEW
             result = agent.ask(user_input)
             streamed = printer.finish()
 
             if result["status"] == "confirmation_required":
+                ui.send({"type": "state", "value": "idle"})   # NEW: waiting on you
                 print(f"\nCandy: {result.get('prompt') or result['response']}")
                 approval = input("(y/n): ").strip().lower()
-
+                ui.send({"type": "state", "value": "thinking"})   # NEW
                 if approval in {"y", "yes", "ok", "okay", "sure", "approve", "go", "yep", "yeah"}:
                     result = agent.approve_pending()
                 else:
                     result = agent.reject_pending()
                 streamed = printer.finish()
+
+            ui.send({"type": "state", "value": "idle"})       # NEW
 
             # A completed reply was already printed live; show everything else (errors etc.).
             if not (streamed and result.get("status") == "completed"):
@@ -146,6 +164,7 @@ def run_candy():
             break
         except Exception as error:
             printer.finish()
+            ui.send({"type": "state", "value": "idle"})       # NEW
             print(f"\nCandy error: {error}")
 
 

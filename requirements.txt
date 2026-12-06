@@ -12,3 +12,4 @@ comtypes; sys_platform == "win32"
 pycaw; sys_platform == "win32"
 winotify; sys_platform == "win32"
 pillow
+aiohttp
