@@ -1,5 +1,6 @@
 sounddevice
 numpy
-sherpa-onnx
+sherpa-onnx>=1.12.15
 faster-whisper
 piper-tts
+python-dotenv
