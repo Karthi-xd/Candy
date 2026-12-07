@@ -23,10 +23,12 @@ UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
 
 class UIBridge:
-    def __init__(self, host="127.0.0.1", port=8765, on_user_message=None):
+    def __init__(self, host="127.0.0.1", port=8765, on_user_message=None, on_message=None):
         self.host = host
         self.port = port
-        self.on_user_message = on_user_message   # optional: called with text typed/spoken in the UI
+        self.on_user_message = on_user_message   # optional: called with text typed in the UI
+        self.on_message = on_message             # optional: called with every dict the UI sends
+        self._state = None                       # last orb state, replayed to new clients
         self.available = False
         self._loop = None
         self._clients = set()
@@ -54,6 +56,8 @@ class UIBridge:
 
     def send(self, event: dict):
         """Thread-safe. Safe to call even if the UI is not running."""
+        if event.get("type") == "state":
+            self._state = event.get("value")
         if not self.available or self._loop is None:
             return
         asyncio.run_coroutine_threadsafe(self._broadcast(event), self._loop)
@@ -87,21 +91,28 @@ class UIBridge:
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self._clients.add(ws)
+        if self._state:                          # a window opened later still shows the right state
+            await ws.send_str(json.dumps({"type": "state", "value": self._state}))
         try:
             async for msg in ws:
-                if msg.type == WSMsgType.TEXT and self.on_user_message:
-                    try:
-                        data = json.loads(msg.data)
-                    except ValueError:
-                        continue
-                    if data.get("type") == "user_message" and data.get("text"):
-                        self.on_user_message(data["text"])
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                try:
+                    data = json.loads(msg.data)
+                except ValueError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                if self.on_message:
+                    self.on_message(data)
+                if self.on_user_message and data.get("type") == "user_message" and data.get("text"):
+                    self.on_user_message(data["text"])
         finally:
             self._clients.discard(ws)
         return ws
 
     async def _broadcast(self, event: dict):
-        data = json.dumps(event)
+        data = json.dumps(event, default=str)
         for ws in list(self._clients):
             try:
                 await ws.send_str(data)

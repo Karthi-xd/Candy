@@ -8,6 +8,19 @@
 </head>
 <body>
     <canvas id="visualizer"></canvas>
+
+    <!-- What you said / what Candy is saying -->
+    <div id="caption"></div>
+
+    <!-- Replaces the old "(y/n)" terminal prompt -->
+    <div id="confirm">
+        <p id="confirm-text"></p>
+        <div class="buttons">
+            <button id="confirm-yes">Yes</button>
+            <button id="confirm-no">No</button>
+        </div>
+    </div>
+
     <!-- Local copy so the UI works offline (Candy has an offline Ollama mode) -->
     <script src="three.min.js"></script>
     <script src="script.js"></script>

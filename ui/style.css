@@ -5,6 +5,7 @@ body {
 }
 
 canvas {
+    display: block;
     width: 100%;
     height: 100%;
     border-radius: 50%;
@@ -17,3 +18,47 @@ canvas {
         height: 100%;
     }
 }
+
+/* ---- Candy app additions ---- */
+#caption {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 18px;
+    padding: 0 20px;
+    text-align: center;
+    color: #cfc8ff;
+    font: 15px/1.4 "Segoe UI", system-ui, sans-serif;
+    max-height: 35vh;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+#confirm {
+    display: none;
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(86vw, 360px);
+    padding: 18px;
+    border-radius: 14px;
+    background: rgba(20, 16, 40, 0.95);
+    border: 1px solid #5b4bb7;
+    color: #fff;
+    font: 15px/1.4 "Segoe UI", system-ui, sans-serif;
+    text-align: center;
+}
+#confirm.show { display: block; }
+#confirm .buttons { display: flex; gap: 10px; justify-content: center; margin-top: 12px; }
+#confirm button {
+    flex: 1;
+    padding: 8px 0;
+    border: 0;
+    border-radius: 8px;
+    background: #6c5ce7;
+    color: #fff;
+    font-size: 15px;
+    cursor: pointer;
+}
+#confirm button#confirm-no { background: #3a3550; }

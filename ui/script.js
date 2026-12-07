@@ -6,32 +6,93 @@
 //   {"type":"assistant_delta","content":"..."}   (Candy is streaming a reply)
 // The orb reads window.candyState every frame.
 // ---------------------------------------------------------------------------
-window.candyState = "idle";
+window.candyState = "idle";   // idle | listening | thinking | speaking
+window.candyLevel = 0;        // 0..1 microphone level sent by Python
 let candySpeakingTimer = null;
+let candyWS = null;
+let candyReply = "";
+
+const captionEl = document.getElementById("caption");
+const confirmEl = document.getElementById("confirm");
+const confirmText = document.getElementById("confirm-text");
+
+function candyCaption(text) { if (captionEl) captionEl.textContent = text; }
 
 function connectCandy() {
     const ws = new WebSocket(`ws://${location.host}/ws`);
+    candyWS = ws;
 
     ws.onmessage = (e) => {
         let ev;
         try { ev = JSON.parse(e.data); } catch (_) { return; }
 
-        if (ev.type === "state") {
-            window.candyState = ev.value;
-        } else if (ev.type === "assistant_delta") {
-            // Candy is talking: stay in "speaking" until the stream goes quiet
-            window.candyState = "speaking";
-            clearTimeout(candySpeakingTimer);
-            candySpeakingTimer = setTimeout(() => { window.candyState = "idle"; }, 1500);
+        switch (ev.type) {
+            case "state":
+                window.candyState = ev.value;
+                if (ev.value === "thinking") candyReply = "";
+                break;
+            case "level":
+                window.candyLevel = ev.value;
+                break;
+            case "user_text":
+                candyCaption("You: " + ev.text);
+                break;
+            case "assistant_delta":
+                // Candy is talking: stay in "speaking" until the stream goes quiet
+                window.candyState = "speaking";
+                candyReply += ev.content || "";
+                candyCaption(candyReply);
+                clearTimeout(candySpeakingTimer);
+                candySpeakingTimer = setTimeout(() => {
+                    if (window.candyState === "speaking") window.candyState = "idle";
+                }, 1500);
+                break;
+            case "reply":
+                if (ev.text) candyCaption(ev.text);
+                break;
+            case "confirm":
+                if (confirmEl) {
+                    confirmText.textContent = ev.prompt || "Are you sure?";
+                    confirmEl.classList.add("show");
+                }
+                break;
         }
     };
 
     ws.onclose = () => setTimeout(connectCandy, 1000);   // auto-reconnect if Python restarts
-    window.candySend = (text) => {                        // UI -> Python (for later use)
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "user_message", text }));
-    };
 }
+
+function candySend(obj) {                                 // UI -> Python
+    if (candyWS && candyWS.readyState === WebSocket.OPEN) candyWS.send(JSON.stringify(obj));
+}
+window.candySend = (text) => candySend({ type: "user_message", text });
+
+function candyConfirm(approved) {
+    if (confirmEl) confirmEl.classList.remove("show");
+    candySend({ type: "confirm_reply", approved });
+}
+document.getElementById("confirm-yes")?.addEventListener("click", () => candyConfirm(true));
+document.getElementById("confirm-no")?.addEventListener("click", () => candyConfirm(false));
 connectCandy();
+
+// Desktop app: Python owns the microphone and sends levels over the WebSocket.
+// Set to true only if you want the old browser-microphone behaviour back.
+window.CANDY_BROWSER_MIC = false;
+
+// Stand-in for the browser analyser, driven by window.candyLevel.
+function makeCandyAnalyser() {
+    const dataArray = new Uint8Array(256);
+    const analyser = {
+        getByteFrequencyData(arr) {
+            const lvl = Math.min(1, window.candyLevel || 0) * 255;
+            const t = performance.now() / 1000;
+            for (let i = 0; i < arr.length; i++) {
+                arr[i] = Math.min(255, lvl * (0.55 + 0.45 * Math.abs(Math.sin(i * 0.37 + t * 6))));
+            }
+        }
+    };
+    return { audioContext: null, analyser, dataArray };
+}
 
 // Fake "voice" amplitude (0-255 scale) while Candy speaks, because Candy's own
 // voice comes from Python, not from the browser microphone.
@@ -45,6 +106,7 @@ function candySyntheticAmplitude() {
 function candyHue(lowBand) {
     if (window.candyState === "thinking") return 0.55;   // cyan-blue
     if (window.candyState === "speaking") return 0.88;   // pink-purple
+    if (window.candyState === "listening") return 0.40;  // green-teal
     return 0.75 + (lowBand / 255) * 0.25;
 }
 
@@ -184,6 +246,7 @@ function initParticleSystem(scene) {
 
 // Audio handling function
 async function initAudio() {
+    if (!window.CANDY_BROWSER_MIC) return makeCandyAnalyser();
     let audioContext, analyser, dataArray;
     try {
         // Get the audio stream from the user's microphone

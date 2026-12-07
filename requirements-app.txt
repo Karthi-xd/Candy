@@ -1,0 +1,7 @@
+aiohttp
+pywebview
+pystray
+pillow
+sounddevice
+numpy
+faster-whisper
