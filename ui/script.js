@@ -6,18 +6,108 @@
 //   {"type":"assistant_delta","content":"..."}   (Candy is streaming a reply)
 // The orb reads window.candyState every frame.
 // ---------------------------------------------------------------------------
-window.candyState = "idle";   // idle | listening | thinking | speaking
+window.candyState = "idle";   // idle | listening | thinking | speaking  (drives spin and pulse only, never colour)
 window.candyLevel = 0;        // 0..1 microphone level sent by Python
+window.candyTTS = false;      // true while Candy's voice is playing
 let candySpeakingTimer = null;
 let candyWS = null;
-let candyReply = "";
+let candyAwake = false;
 
-const captionEl = document.getElementById("caption");
-const confirmEl = document.getElementById("confirm");
-const confirmText = document.getElementById("confirm-text");
+const $ = (id) => document.getElementById(id);
+const captionEl = $("caption");
+const youEl = $("you");
+const statusEl = $("status");
+const confirmEl = $("confirm");
+const confirmText = $("confirm-text");
 
-function candyCaption(text) { if (captionEl) captionEl.textContent = text; }
+// ---- Status line: always tells you whether you can speak -------------------
+const STATUS_TEXT = {
+    idle: "Say \u201cHey Candy\u201d",
+    listening: "Listening",
+    hearing: "Hearing you",
+    understanding: "Understanding",
+    thinking: "Thinking",
+    speaking: "Speaking",
+};
+function setStatus(mode) {
+    statusEl.dataset.mode = mode;
+    statusEl.querySelector(".label").textContent = STATUS_TEXT[mode];
+}
+function restStatus() {
+    setStatus(window.candyTTS ? "speaking" : (candyAwake ? "listening" : "idle"));
+}
+setStatus("idle");
 
+// ---- Word-by-word text reveal ------------------------------------------------
+let wordBuf = "";            // an unfinished word waiting for the rest of it
+let wordQueue = [];          // finished words waiting to appear
+let revealTimer = null;
+let fadeTimer = null;
+let fadeGen = 0;
+let replyDone = true;        // Candy has finished writing this answer
+let gotDeltas = false;       // this answer arrived as a stream
+
+function addWord(word) {
+    const span = document.createElement("span");
+    span.className = "word";
+    span.textContent = word + " ";
+    captionEl.appendChild(span);
+    // Keep roughly three lines: older words drop off the top
+    while (captionEl.scrollHeight > captionEl.clientHeight + 2 && captionEl.firstChild !== span) {
+        captionEl.removeChild(captionEl.firstChild);
+    }
+}
+
+function revealStep() {
+    if (!wordQueue.length) {
+        clearInterval(revealTimer);
+        revealTimer = null;
+        scheduleFade();
+        return;
+    }
+    const n = wordQueue.length > 14 ? 3 : wordQueue.length > 7 ? 2 : 1;   // catch up when far behind
+    for (let i = 0; i < n && wordQueue.length; i++) addWord(wordQueue.shift());
+}
+
+function pushText(chunk, flush = false) {
+    wordBuf += (chunk || "").replace(/[*`#]/g, "");
+    const parts = wordBuf.split(/\s+/);
+    wordBuf = flush ? "" : parts.pop();                 // the last piece may be half a word
+    for (const w of parts) if (w) wordQueue.push(w);
+    if (wordQueue.length && !revealTimer) revealTimer = setInterval(revealStep, 62);
+}
+
+// ---- Clearing the text so you know it is your turn --------------------------
+function cancelFade() {
+    clearTimeout(fadeTimer);
+    fadeGen++;
+    captionEl.classList.remove("leaving");
+}
+
+function resetCaption() {
+    cancelFade();
+    clearInterval(revealTimer);
+    revealTimer = null;
+    wordQueue = [];
+    wordBuf = "";
+    captionEl.replaceChildren();
+    youEl.classList.remove("show");
+}
+
+function scheduleFade(delay = 2800) {
+    clearTimeout(fadeTimer);
+    fadeTimer = setTimeout(() => {
+        if (wordQueue.length || revealTimer || window.candyTTS || !replyDone) return;   // still busy
+        const gen = ++fadeGen;
+        captionEl.classList.add("leaving");
+        youEl.classList.remove("show");
+        setTimeout(() => {
+            if (gen === fadeGen) { captionEl.replaceChildren(); captionEl.classList.remove("leaving"); }
+        }, 650);
+    }, delay);
+}
+
+// ---- Connection to Python ------------------------------------------------------
 function connectCandy() {
     const ws = new WebSocket(`ws://${location.host}/ws`);
     candyWS = ws;
@@ -29,32 +119,64 @@ function connectCandy() {
         switch (ev.type) {
             case "state":
                 window.candyState = ev.value;
-                if (ev.value === "thinking") candyReply = "";
+                if (ev.value === "thinking") {
+                    setStatus("thinking");
+                    replyDone = false;
+                    gotDeltas = false;
+                    cancelFade();
+                } else {
+                    candyAwake = ev.value === "listening";
+                    restStatus();
+                    if (replyDone) scheduleFade();
+                }
                 break;
+
             case "level":
                 window.candyLevel = ev.value;
                 break;
-            case "user_text":
-                candyCaption("You: " + ev.text);
+
+            case "hearing":                      // you started talking: clear the old answer at once
+                resetCaption();
+                setStatus("hearing");
                 break;
+
+            case "transcribing":                 // you stopped: Candy is working out what you said
+                setStatus("understanding");
+                break;
+
+            case "user_text":
+                resetCaption();
+                youEl.textContent = "\u201c" + ev.text + "\u201d";
+                youEl.classList.add("show");
+                break;
+
             case "assistant_delta":
-                // Candy is talking: stay in "speaking" until the stream goes quiet
+                gotDeltas = true;
+                cancelFade();
                 window.candyState = "speaking";
-                candyReply += ev.content || "";
-                candyCaption(candyReply);
+                setStatus("speaking");
+                pushText(ev.content);
                 clearTimeout(candySpeakingTimer);
                 candySpeakingTimer = setTimeout(() => {
                     if (window.candyState === "speaking") window.candyState = "idle";
                 }, 1500);
                 break;
-            case "reply":
-                if (ev.text) candyCaption(ev.text);
+
+            case "reply":                        // the answer is complete
+                replyDone = true;
+                pushText(gotDeltas ? "" : (ev.text || ""), true);
+                scheduleFade();
                 break;
+
+            case "speech":                       // Candy's voice started / stopped
+                window.candyTTS = !!ev.speaking;
+                if (ev.speaking) { cancelFade(); setStatus("speaking"); }
+                else { restStatus(); scheduleFade(); }
+                break;
+
             case "confirm":
-                if (confirmEl) {
-                    confirmText.textContent = ev.prompt || "Are you sure?";
-                    confirmEl.classList.add("show");
-                }
+                confirmText.textContent = ev.prompt || "Are you sure?";
+                confirmEl.classList.add("show");
                 break;
         }
     };
@@ -68,11 +190,11 @@ function candySend(obj) {                                 // UI -> Python
 window.candySend = (text) => candySend({ type: "user_message", text });
 
 function candyConfirm(approved) {
-    if (confirmEl) confirmEl.classList.remove("show");
+    confirmEl.classList.remove("show");
     candySend({ type: "confirm_reply", approved });
 }
-document.getElementById("confirm-yes")?.addEventListener("click", () => candyConfirm(true));
-document.getElementById("confirm-no")?.addEventListener("click", () => candyConfirm(false));
+$("confirm-yes").addEventListener("click", () => candyConfirm(true));
+$("confirm-no").addEventListener("click", () => candyConfirm(false));
 connectCandy();
 
 // Desktop app: Python owns the microphone and sends levels over the WebSocket.
@@ -97,17 +219,9 @@ function makeCandyAnalyser() {
 // Fake "voice" amplitude (0-255 scale) while Candy speaks, because Candy's own
 // voice comes from Python, not from the browser microphone.
 function candySyntheticAmplitude() {
-    if (window.candyState !== "speaking") return 0;
+    if (window.candyState !== "speaking" && !window.candyTTS) return 0;
     const t = performance.now() / 1000;
     return 60 + 35 * Math.sin(t * 9) * Math.sin(t * 2.3);
-}
-
-// Particle hue per state. Idle keeps the original frequency-driven hue.
-function candyHue(lowBand) {
-    if (window.candyState === "thinking") return 0.55;   // cyan-blue
-    if (window.candyState === "speaking") return 0.88;   // pink-purple
-    if (window.candyState === "listening") return 0.40;  // green-teal
-    return 0.75 + (lowBand / 255) * 0.25;
 }
 
 // Spin faster while thinking
@@ -309,7 +423,7 @@ function updateParticles(particleSystem, geometry, material, originalPositions, 
         material.opacity = 0.5 + avgAmplitude * 0.3;
 
         // Adjust hue dynamically based on frequency bands
-        const hue = candyHue(dataArray[0]);
+        const hue = 0.75 + (dataArray[0] / 255) * 0.25;     // original colour behaviour
         const color = new THREE.Color();
         color.setHSL(hue, 0.7, 0.7);
         material.color.set(color);

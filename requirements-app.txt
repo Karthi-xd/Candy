@@ -5,3 +5,4 @@ pillow
 sounddevice
 numpy
 faster-whisper
+pyttsx3

@@ -14,6 +14,7 @@ The first run downloads the Whisper model once (needs internet); after that it i
 """
 import collections
 import logging
+import os
 import re
 import threading
 import time
@@ -42,17 +43,26 @@ class HandsFreeListener:
         on_utterance,
         on_sleep=None,
         on_level=None,
+        on_speech_start=None,        # you started talking (instant feedback in the UI)
+        on_speech_end=None,          # you stopped; transcription is starting
+        on_speech_abort=None,        # it was only noise / nothing understood: go back to the resting status
+        mute_check=None,             # callable -> True while Candy's own voice is playing
         wake_phrases=DEFAULT_WAKE_PHRASES,
         model_size="base.en",        # "tiny.en" is faster; use "base"/"small" + language=None for other languages
         language="en",
         conversation_timeout=12.0,   # seconds of silence before going back to sleep
-        end_silence=0.8,             # seconds of silence that end a phrase
+        end_silence=0.6,             # seconds of silence that end a phrase (lower = faster reply)
         device=None,                 # sounddevice input device index/name (None = default mic)
+        start_awake=False,           # True = already listening for commands, no wake phrase needed at first
     ):
         self.on_wake = on_wake
         self.on_utterance = on_utterance
         self.on_sleep = on_sleep
         self.on_level = on_level
+        self.on_speech_start = on_speech_start
+        self.on_speech_end = on_speech_end
+        self.on_speech_abort = on_speech_abort
+        self.mute_check = mute_check
         self.wake_phrases = sorted((_normalize(p) for p in wake_phrases), key=len, reverse=True)
         self.model_size = model_size
         self.language = language
@@ -60,7 +70,7 @@ class HandsFreeListener:
         self.end_blocks = int(end_silence / BLOCK_SECONDS)
         self.device = device
 
-        self.awake = False
+        self.awake = start_awake
         self.muted = False            # set True while Candy is busy so it never hears itself
         self._last_activity = time.time()
         self._stop = threading.Event()
@@ -95,7 +105,8 @@ class HandsFreeListener:
             return
 
         try:
-            model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+            model = WhisperModel(self.model_size, device="cpu", compute_type="int8",
+                                 cpu_threads=max(2, (os.cpu_count() or 4) - 1))
         except Exception:
             log.exception("Could not load the Whisper model")
             return
@@ -121,30 +132,34 @@ class HandsFreeListener:
             log.exception("Could not open the microphone")
             return
 
-        log.warning("Listener ready (asleep, waiting for wake phrase)")
+        self._last_activity = time.time()             # the sleep timer starts now, not while the model was loading
+        log.warning("Listener ready (%s)", "awake, listening for commands" if self.awake else "asleep, waiting for wake phrase")
         while not self._stop.is_set():
             data, _overflow = stream.read(BLOCK)
             block = data[:, 0]
             rms = float(np.sqrt(np.mean(block * block)))
 
+            muted = self.muted or bool(self.mute_check and self.mute_check())
+
             if self.on_level:
-                self.on_level(0.0 if self.muted else min(1.0, rms * 8))
+                self.on_level(0.0 if muted else min(1.0, rms * 8))
 
             # Sleep timer
-            if self.awake and not self.muted and time.time() - self._last_activity > self.conversation_timeout:
+            if self.awake and not muted and time.time() - self._last_activity > self.conversation_timeout:
                 self.sleep()
 
-            if self.muted:
+            if muted:
                 frames, speaking, silence_blocks, speech_blocks = [], False, 0, 0
                 pre_buffer.clear()
                 continue
 
-            threshold = max(0.012, noise * 3)
+            threshold = max(0.006, noise * 3)
             if rms > threshold:
                 if not speaking:
                     speaking = True
                     frames = list(pre_buffer)
                     speech_blocks = 0
+                    self._fire(self.on_speech_start)
                 frames.append(block)
                 speech_blocks += 1
                 silence_blocks = 0
@@ -162,18 +177,33 @@ class HandsFreeListener:
 
             audio = np.concatenate(frames) if frames else None
             enough = speech_blocks >= 8                    # ignore clicks and coughs (< 0.25 s)
+            if not enough:
+                log.warning("Sound too short, ignored")
+                self._fire(self.on_speech_abort)
             frames, speaking, silence_blocks, speech_blocks = [], False, 0, 0
             pre_buffer.clear()
             if audio is None or not enough:
                 continue
 
+            self._fire(self.on_speech_end)
             try:
                 text = transcribe(audio)
             except Exception:
                 log.exception("Transcription failed")
+                self._fire(self.on_speech_abort)
                 continue
+            log.warning("Heard: %r (awake=%s)", text, self.awake)
             if text:
                 self._handle_text(text)
+            else:
+                self._fire(self.on_speech_abort)
+
+    def _fire(self, callback):
+        if callback:
+            try:
+                callback()
+            except Exception:
+                log.exception("listener callback failed")
 
     def _handle_text(self, text: str):
         norm = _normalize(text)

@@ -9,8 +9,13 @@
 <body>
     <canvas id="visualizer"></canvas>
 
-    <!-- What you said / what Candy is saying -->
-    <div id="caption"></div>
+    <h1 id="title">Candy</h1>
+
+    <div id="stage">
+        <div id="you"></div>
+        <div id="caption"></div>
+        <div id="status" data-mode="idle"><span class="dot"></span><span class="label"></span></div>
+    </div>
 
     <!-- Replaces the old "(y/n)" terminal prompt -->
     <div id="confirm">
