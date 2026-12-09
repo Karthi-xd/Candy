@@ -11,13 +11,7 @@
 
     <h1 id="title">Candy</h1>
 
-    <div id="stage">
-        <div id="you"></div>
-        <div id="caption"></div>
-        <div id="status" data-mode="idle"><span class="dot"></span><span class="label"></span></div>
-    </div>
-
-    <!-- Replaces the old "(y/n)" terminal prompt -->
+    <!-- Only appears when Candy needs your approval for something risky -->
     <div id="confirm">
         <p id="confirm-text"></p>
         <div class="buttons">
@@ -26,7 +20,6 @@
         </div>
     </div>
 
-    <!-- Local copy so the UI works offline (Candy has an offline Ollama mode) -->
     <script src="three.min.js"></script>
     <script src="script.js"></script>
 </body>

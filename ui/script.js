@@ -1,233 +1,33 @@
 // ---------------------------------------------------------------------------
-// CANDY LINK (new) - receives live state from the Python side over WebSocket
-//
-// Python (core/ui_bridge.py) pushes JSON events:
-//   {"type":"state","value":"idle"|"thinking"|"speaking"}
-//   {"type":"assistant_delta","content":"..."}   (Candy is streaming a reply)
-// The orb reads window.candyState every frame.
+// Candy link. Only two jobs, and the orb below is NOT touched by it:
+//   1. show an approval card when Candy wants to do something risky
+//   2. any key press stops Candy mid-sentence
+// The orb itself still reacts to the microphone exactly like before.
 // ---------------------------------------------------------------------------
-window.candyState = "idle";   // idle | listening | thinking | speaking  (drives spin and pulse only, never colour)
-window.candyLevel = 0;        // 0..1 microphone level sent by Python
-window.candyTTS = false;      // true while Candy's voice is playing
-let candySpeakingTimer = null;
-let candyWS = null;
-let candyAwake = false;
+(function () {
+    const card = document.getElementById("confirm");
+    const cardText = document.getElementById("confirm-text");
+    let ws = null;
 
-const $ = (id) => document.getElementById(id);
-const captionEl = $("caption");
-const youEl = $("you");
-const statusEl = $("status");
-const confirmEl = $("confirm");
-const confirmText = $("confirm-text");
+    const send = (obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+    const answer = (approved) => { card.classList.remove("show"); send({ type: "confirm_reply", approved }); };
 
-// ---- Status line: always tells you whether you can speak -------------------
-const STATUS_TEXT = {
-    idle: "Say \u201cHey Candy\u201d",
-    listening: "Listening",
-    hearing: "Hearing you",
-    understanding: "Understanding",
-    thinking: "Thinking",
-    speaking: "Speaking",
-};
-function setStatus(mode) {
-    statusEl.dataset.mode = mode;
-    statusEl.querySelector(".label").textContent = STATUS_TEXT[mode];
-}
-function restStatus() {
-    setStatus(window.candyTTS ? "speaking" : (candyAwake ? "listening" : "idle"));
-}
-setStatus("idle");
+    document.getElementById("confirm-yes").addEventListener("click", () => answer(true));
+    document.getElementById("confirm-no").addEventListener("click", () => answer(false));
+    document.addEventListener("keydown", () => { if (!card.classList.contains("show")) send({ type: "stop" }); });
 
-// ---- Word-by-word text reveal ------------------------------------------------
-let wordBuf = "";            // an unfinished word waiting for the rest of it
-let wordQueue = [];          // finished words waiting to appear
-let revealTimer = null;
-let fadeTimer = null;
-let fadeGen = 0;
-let replyDone = true;        // Candy has finished writing this answer
-let gotDeltas = false;       // this answer arrived as a stream
-
-function addWord(word) {
-    const span = document.createElement("span");
-    span.className = "word";
-    span.textContent = word + " ";
-    captionEl.appendChild(span);
-    // Keep roughly three lines: older words drop off the top
-    while (captionEl.scrollHeight > captionEl.clientHeight + 2 && captionEl.firstChild !== span) {
-        captionEl.removeChild(captionEl.firstChild);
+    function connect() {
+        ws = new WebSocket(`ws://${location.host}/ws`);
+        ws.onmessage = (e) => {
+            let ev;
+            try { ev = JSON.parse(e.data); } catch (_) { return; }
+            if (ev.type === "confirm") { cardText.textContent = ev.prompt || "Are you sure?"; card.classList.add("show"); }
+            if (ev.type === "confirm_cancel") card.classList.remove("show");
+        };
+        ws.onclose = () => setTimeout(connect, 1000);
     }
-}
-
-function revealStep() {
-    if (!wordQueue.length) {
-        clearInterval(revealTimer);
-        revealTimer = null;
-        scheduleFade();
-        return;
-    }
-    const n = wordQueue.length > 14 ? 3 : wordQueue.length > 7 ? 2 : 1;   // catch up when far behind
-    for (let i = 0; i < n && wordQueue.length; i++) addWord(wordQueue.shift());
-}
-
-function pushText(chunk, flush = false) {
-    wordBuf += (chunk || "").replace(/[*`#]/g, "");
-    const parts = wordBuf.split(/\s+/);
-    wordBuf = flush ? "" : parts.pop();                 // the last piece may be half a word
-    for (const w of parts) if (w) wordQueue.push(w);
-    if (wordQueue.length && !revealTimer) revealTimer = setInterval(revealStep, 62);
-}
-
-// ---- Clearing the text so you know it is your turn --------------------------
-function cancelFade() {
-    clearTimeout(fadeTimer);
-    fadeGen++;
-    captionEl.classList.remove("leaving");
-}
-
-function resetCaption() {
-    cancelFade();
-    clearInterval(revealTimer);
-    revealTimer = null;
-    wordQueue = [];
-    wordBuf = "";
-    captionEl.replaceChildren();
-    youEl.classList.remove("show");
-}
-
-function scheduleFade(delay = 2800) {
-    clearTimeout(fadeTimer);
-    fadeTimer = setTimeout(() => {
-        if (wordQueue.length || revealTimer || window.candyTTS || !replyDone) return;   // still busy
-        const gen = ++fadeGen;
-        captionEl.classList.add("leaving");
-        youEl.classList.remove("show");
-        setTimeout(() => {
-            if (gen === fadeGen) { captionEl.replaceChildren(); captionEl.classList.remove("leaving"); }
-        }, 650);
-    }, delay);
-}
-
-// ---- Connection to Python ------------------------------------------------------
-function connectCandy() {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
-    candyWS = ws;
-
-    ws.onmessage = (e) => {
-        let ev;
-        try { ev = JSON.parse(e.data); } catch (_) { return; }
-
-        switch (ev.type) {
-            case "state":
-                window.candyState = ev.value;
-                if (ev.value === "thinking") {
-                    setStatus("thinking");
-                    replyDone = false;
-                    gotDeltas = false;
-                    cancelFade();
-                } else {
-                    candyAwake = ev.value === "listening";
-                    restStatus();
-                    if (replyDone) scheduleFade();
-                }
-                break;
-
-            case "level":
-                window.candyLevel = ev.value;
-                break;
-
-            case "hearing":                      // you started talking: clear the old answer at once
-                resetCaption();
-                setStatus("hearing");
-                break;
-
-            case "transcribing":                 // you stopped: Candy is working out what you said
-                setStatus("understanding");
-                break;
-
-            case "user_text":
-                resetCaption();
-                youEl.textContent = "\u201c" + ev.text + "\u201d";
-                youEl.classList.add("show");
-                break;
-
-            case "assistant_delta":
-                gotDeltas = true;
-                cancelFade();
-                window.candyState = "speaking";
-                setStatus("speaking");
-                pushText(ev.content);
-                clearTimeout(candySpeakingTimer);
-                candySpeakingTimer = setTimeout(() => {
-                    if (window.candyState === "speaking") window.candyState = "idle";
-                }, 1500);
-                break;
-
-            case "reply":                        // the answer is complete
-                replyDone = true;
-                pushText(gotDeltas ? "" : (ev.text || ""), true);
-                scheduleFade();
-                break;
-
-            case "speech":                       // Candy's voice started / stopped
-                window.candyTTS = !!ev.speaking;
-                if (ev.speaking) { cancelFade(); setStatus("speaking"); }
-                else { restStatus(); scheduleFade(); }
-                break;
-
-            case "confirm":
-                confirmText.textContent = ev.prompt || "Are you sure?";
-                confirmEl.classList.add("show");
-                break;
-        }
-    };
-
-    ws.onclose = () => setTimeout(connectCandy, 1000);   // auto-reconnect if Python restarts
-}
-
-function candySend(obj) {                                 // UI -> Python
-    if (candyWS && candyWS.readyState === WebSocket.OPEN) candyWS.send(JSON.stringify(obj));
-}
-window.candySend = (text) => candySend({ type: "user_message", text });
-
-function candyConfirm(approved) {
-    confirmEl.classList.remove("show");
-    candySend({ type: "confirm_reply", approved });
-}
-$("confirm-yes").addEventListener("click", () => candyConfirm(true));
-$("confirm-no").addEventListener("click", () => candyConfirm(false));
-connectCandy();
-
-// Desktop app: Python owns the microphone and sends levels over the WebSocket.
-// Set to true only if you want the old browser-microphone behaviour back.
-window.CANDY_BROWSER_MIC = false;
-
-// Stand-in for the browser analyser, driven by window.candyLevel.
-function makeCandyAnalyser() {
-    const dataArray = new Uint8Array(256);
-    const analyser = {
-        getByteFrequencyData(arr) {
-            const lvl = Math.min(1, window.candyLevel || 0) * 255;
-            const t = performance.now() / 1000;
-            for (let i = 0; i < arr.length; i++) {
-                arr[i] = Math.min(255, lvl * (0.55 + 0.45 * Math.abs(Math.sin(i * 0.37 + t * 6))));
-            }
-        }
-    };
-    return { audioContext: null, analyser, dataArray };
-}
-
-// Fake "voice" amplitude (0-255 scale) while Candy speaks, because Candy's own
-// voice comes from Python, not from the browser microphone.
-function candySyntheticAmplitude() {
-    if (window.candyState !== "speaking" && !window.candyTTS) return 0;
-    const t = performance.now() / 1000;
-    return 60 + 35 * Math.sin(t * 9) * Math.sin(t * 2.3);
-}
-
-// Spin faster while thinking
-function candySpinBoost() {
-    return window.candyState === "thinking" ? 3 : 1;
-}
+    connect();
+})();
 
 // ---------------------------------------------------------------------------
 // Interaction tuning (new) - tweak these to change the feel
@@ -360,7 +160,6 @@ function initParticleSystem(scene) {
 
 // Audio handling function
 async function initAudio() {
-    if (!window.CANDY_BROWSER_MIC) return makeCandyAnalyser();
     let audioContext, analyser, dataArray;
     try {
         // Get the audio stream from the user's microphone
@@ -411,9 +210,7 @@ function updateParticles(particleSystem, geometry, material, originalPositions, 
         // Get the frequency data from the analyser
         analyser.getByteFrequencyData(dataArray);
 
-        const micAmplitude = getSmoothedAmplitude();
-        const synth = candySyntheticAmplitude();            // Candy speaking
-        const smoothedAmplitude = Math.max(micAmplitude, synth);
+        const smoothedAmplitude = getSmoothedAmplitude();
 
         // Dynamically adjust particle size based on amplitude
         const avgAmplitude = smoothedAmplitude / 255;
@@ -423,7 +220,7 @@ function updateParticles(particleSystem, geometry, material, originalPositions, 
         material.opacity = 0.5 + avgAmplitude * 0.3;
 
         // Adjust hue dynamically based on frequency bands
-        const hue = 0.75 + (dataArray[0] / 255) * 0.25;     // original colour behaviour
+        const hue = 0.75 + (dataArray[0] / 255) * 0.25;
         const color = new THREE.Color();
         color.setHSL(hue, 0.7, 0.7);
         material.color.set(color);
@@ -440,7 +237,7 @@ function updateParticles(particleSystem, geometry, material, originalPositions, 
             for (let i = 0; i < numDots; i++) {
 
                 // Calculate the amplitude of the dot
-                const amplitude = Math.max(dataArray[i % dataArray.length] / 255, synth / 255);
+                const amplitude = dataArray[i % dataArray.length] / 255;
                 // Calculate the index of the dot in the positions array
                 const index = i * 3;
                 // Update the x, y, and z coordinates of the dot
@@ -473,9 +270,8 @@ function updateParticles(particleSystem, geometry, material, originalPositions, 
 // autoFactor (new, default 1) smoothly fades the idle spin while the user drags
 function render(renderer, scene, camera, particleSystem, autoFactor = 1) {
     // Rotate the particle system
-    const spin = candySpinBoost();
-    particleSystem.rotation.x += 0.005 * autoFactor * spin;
-    particleSystem.rotation.y += 0.01 * autoFactor * spin;
+    particleSystem.rotation.x += 0.005 * autoFactor;
+    particleSystem.rotation.y += 0.01 * autoFactor;
 
     // Render the scene
     renderer.render(scene, camera);

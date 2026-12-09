@@ -1,11 +1,10 @@
-"""Start Candy when you log in to Windows, and make a Desktop shortcut.
+"""Start Candy with Windows, and put a Candy icon on your Desktop.
 
-    python autostart.py install      start hidden in the tray at every login
+    python autostart.py install      Candy starts quietly in the taskbar every time you sign in
     python autostart.py remove       undo that
-    python autostart.py shortcut     put a "Candy" icon on your Desktop
+    python autostart.py shortcut     Candy icon on your Desktop (double-click, no console window)
 
-Run it with the same Python you use for Candy. If you have built Candy.exe (see build.bat),
-that is used automatically instead of Python.
+Run it with the same Python you use for Candy (your venv).
 """
 import os
 import subprocess
@@ -13,31 +12,26 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-EXE = ROOT / "dist" / "Candy" / "Candy.exe"
 ICON = ROOT / "candy.ico"
 STARTUP = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 LAUNCHER = STARTUP / "Candy.vbs"
 
 
-def _command(extra=""):
-    """Returns (program, arguments) that start Candy without a console window."""
-    if EXE.exists():
-        return str(EXE), extra.strip()
+def _pythonw() -> Path:
     python = Path(sys.executable)
-    pythonw = python.with_name("pythonw.exe")
-    program = pythonw if pythonw.exists() else python
-    return str(program), f'"{ROOT / "app.py"}" {extra}'.strip()
+    pythonw = python.with_name("pythonw.exe")           # pythonw = Python without a console window
+    return pythonw if pythonw.exists() else python
 
 
 def install():
-    program, args = _command("--hidden")
+    app = ROOT / "app.py"
     LAUNCHER.write_text(
         'Set sh = CreateObject("WScript.Shell")\n'
         f'sh.CurrentDirectory = "{ROOT}"\n'
-        f'sh.Run """{program}"" {args.replace(chr(34), chr(34) * 2)}", 0, False\n',
+        f'sh.Run """{_pythonw()}"" ""{app}"" --minimized", 0, False\n',
         encoding="utf-8",
     )
-    print("Done. Candy will start hidden in the tray when you log in.")
+    print("Done. Candy will start quietly in the taskbar when you sign in.")
 
 
 def remove():
@@ -49,16 +43,14 @@ def remove():
 
 
 def shortcut():
-    program, args = _command()
-    desktop = Path(os.environ["USERPROFILE"]) / "Desktop"
-    if not desktop.exists():                                   # OneDrive moves the Desktop folder
-        desktop = Path(os.environ["USERPROFILE"]) / "OneDrive" / "Desktop"
+    home = Path(os.environ["USERPROFILE"])
+    desktop = next((p for p in (home / "OneDrive" / "Desktop", home / "Desktop") if p.exists()), home / "Desktop")
     link = desktop / "Candy.lnk"
     script = (
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}');"
-        "$s.TargetPath = '{program}'; $s.Arguments = '{args}'; $s.WorkingDirectory = '{root}';"
-        "$s.IconLocation = '{icon}'; $s.Description = 'Candy'; $s.Save()"
-    ).format(link=link, program=program, args=args.replace("'", "''"), root=ROOT, icon=ICON)
+        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}');"
+        f"$s.TargetPath = '{_pythonw()}'; $s.Arguments = '\"{ROOT / 'app.py'}\"'; $s.WorkingDirectory = '{ROOT}';"
+        f"$s.IconLocation = '{ICON}'; $s.Description = 'Candy'; $s.Save()"
+    )
     subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True)
     print(f"Shortcut created: {link}")
 
