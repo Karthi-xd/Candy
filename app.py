@@ -127,6 +127,10 @@ class CandyApp:
     def _on_started(self):
         """Give the window Candy's own icon instead of Python's."""
         try:
+            for _ in range(100):                               # the native window appears a moment after start
+                if getattr(self.window, "native", None) is not None:
+                    break
+                time.sleep(0.1)
             from ctypes import wintypes
 
             hwnd = int(self.window.native.Handle.ToInt64())
@@ -199,8 +203,15 @@ class CandyApp:
             # No terminal: keys come from the window, approvals come from the card
             voice_session.key_pressed = self._stop_pressed
             voice_streaming.key_pressed = self._stop_pressed
+            # Your voice lock already makes sure only YOU get through, so saying "Candy, ..." is optional.
+            # To go back to needing her name, put CANDY_NEEDS_NAME=1 in your .env file.
+            needs_name = os.environ.get("CANDY_NEEDS_NAME", "").strip().lower() in {"1", "true", "yes", "on"}
             session = VoiceSession(agent, mic, self.gate, stt, self.tts, printer, speech,
-                                   approve=self._approve, hands_free=True)
+                                   approve=self._approve, hands_free=True,
+                                   follow_up=config.FOLLOW_UP_SECONDS if needs_name else 1e9,
+                                   debug="--quiet" not in sys.argv)   # writes what she heard and why into candy.log
+            if not needs_name:
+                session._last_active = time.monotonic()          # she is "in conversation" from the start, always
         except Exception as error:
             log.exception("Candy failed to start")
             return self._fail(f"Candy could not start:\n{error}\n\nDetails are in candy.log")
