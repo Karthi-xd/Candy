@@ -19,29 +19,38 @@
     document.addEventListener("keydown", () => { if (!card.classList.contains("show")) send({ type: "stop" }); });
 
     // ---- Candy's words ----------------------------------------------------
+    // The words live in an inner block. If a reply is longer than the box, the block glides upward
+    // (nothing is ever removed while she is talking); at the end the whole thing fades out gently.
+    const inner = document.createElement("div");
+    inner.id = "caption-inner";
+    caption.appendChild(inner);
+
     let wordBuf = "";          // the unfinished word still arriving
     let queue = [];            // finished words waiting to appear
     let revealTimer = null;
     let vanishTimer = null;
     let clearTimer = null;
     let ended = false;         // Candy has finished speaking this reply
+    let shown = 0;             // words on screen
 
     function clearAll() {
         clearInterval(revealTimer); revealTimer = null;
         clearTimeout(vanishTimer); clearTimeout(clearTimer);
-        queue = []; wordBuf = ""; ended = false;
-        caption.replaceChildren();
+        queue = []; wordBuf = ""; ended = false; shown = 0;
+        caption.classList.remove("fade", "scrolled");
+        inner.style.transform = "";
+        inner.replaceChildren();
     }
 
     function addWord(word) {
         const span = document.createElement("span");
         span.className = "word";
         span.textContent = word + " ";
-        caption.appendChild(span);
-        // keep about three lines: the oldest words drift off the top
-        while (caption.scrollHeight > caption.clientHeight + 2 && caption.firstChild !== span) {
-            caption.removeChild(caption.firstChild);
-        }
+        inner.appendChild(span);
+        shown++;
+        const overflow = inner.offsetHeight - caption.clientHeight;      // taller than the box? glide up
+        caption.classList.toggle("scrolled", overflow > 1);
+        inner.style.transform = overflow > 1 ? `translateY(${-overflow}px)` : "";
     }
 
     function reveal() {
@@ -62,17 +71,16 @@
         if (queue.length && !revealTimer) revealTimer = setInterval(reveal, 115);
     }
 
-    // The words dissolve: each one blurs, rises and fades, one after another
+    // One slow, soft fade of the whole line, a moment after she has finished
     function vanish() {
-        const words = Array.from(caption.children);
-        words.forEach((w, i) => { w.style.animationDelay = (i * 45) + "ms"; w.classList.add("out"); });
-        clearTimer = setTimeout(() => caption.replaceChildren(), words.length * 45 + 1000);
+        caption.classList.add("fade");
+        clearTimer = setTimeout(clearAll, 1700);
     }
 
     function maybeVanish() {
         if (!ended || queue.length || revealTimer) return;
         clearTimeout(vanishTimer);
-        vanishTimer = setTimeout(vanish, 1400);                             // let the last words be read first
+        vanishTimer = setTimeout(vanish, Math.min(4500, 2000 + shown * 60));   // longer replies stay a bit longer
     }
 
     // ---- connection ----------------------------------------------------------
