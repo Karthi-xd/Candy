@@ -1,12 +1,14 @@
 // ---------------------------------------------------------------------------
-// Candy link. Only two jobs, and the orb below is NOT touched by it:
-//   1. show an approval card when Candy wants to do something risky
-//   2. any key press stops Candy mid-sentence
+// Candy link. The orb below is NOT touched by any of this. Three jobs:
+//   1. Candy's words appear under the orb, word by word, and dissolve when she is done
+//   2. an approval card when Candy wants to do something risky
+//   3. any key press stops Candy mid-sentence
 // The orb itself still reacts to the microphone exactly like before.
 // ---------------------------------------------------------------------------
 (function () {
     const card = document.getElementById("confirm");
     const cardText = document.getElementById("confirm-text");
+    const caption = document.getElementById("caption");
     let ws = null;
 
     const send = (obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
@@ -16,13 +18,76 @@
     document.getElementById("confirm-no").addEventListener("click", () => answer(false));
     document.addEventListener("keydown", () => { if (!card.classList.contains("show")) send({ type: "stop" }); });
 
+    // ---- Candy's words ----------------------------------------------------
+    let wordBuf = "";          // the unfinished word still arriving
+    let queue = [];            // finished words waiting to appear
+    let revealTimer = null;
+    let vanishTimer = null;
+    let clearTimer = null;
+    let ended = false;         // Candy has finished speaking this reply
+
+    function clearAll() {
+        clearInterval(revealTimer); revealTimer = null;
+        clearTimeout(vanishTimer); clearTimeout(clearTimer);
+        queue = []; wordBuf = ""; ended = false;
+        caption.replaceChildren();
+    }
+
+    function addWord(word) {
+        const span = document.createElement("span");
+        span.className = "word";
+        span.textContent = word + " ";
+        caption.appendChild(span);
+        // keep about three lines: the oldest words drift off the top
+        while (caption.scrollHeight > caption.clientHeight + 2 && caption.firstChild !== span) {
+            caption.removeChild(caption.firstChild);
+        }
+    }
+
+    function reveal() {
+        if (!queue.length) {
+            clearInterval(revealTimer); revealTimer = null;
+            maybeVanish();
+            return;
+        }
+        const n = queue.length > 20 ? 3 : queue.length > 10 ? 2 : 1;      // catch up when far behind
+        for (let i = 0; i < n && queue.length; i++) addWord(queue.shift());
+    }
+
+    function push(text, flush) {
+        wordBuf += (text || "").replace(/[*`#_]/g, "");
+        const parts = wordBuf.split(/\s+/);
+        wordBuf = flush ? "" : parts.pop();                                // the last piece may be half a word
+        for (const w of parts) if (w) queue.push(w);
+        if (queue.length && !revealTimer) revealTimer = setInterval(reveal, 115);
+    }
+
+    // The words dissolve: each one blurs, rises and fades, one after another
+    function vanish() {
+        const words = Array.from(caption.children);
+        words.forEach((w, i) => { w.style.animationDelay = (i * 45) + "ms"; w.classList.add("out"); });
+        clearTimer = setTimeout(() => caption.replaceChildren(), words.length * 45 + 1000);
+    }
+
+    function maybeVanish() {
+        if (!ended || queue.length || revealTimer) return;
+        clearTimeout(vanishTimer);
+        vanishTimer = setTimeout(vanish, 1400);                             // let the last words be read first
+    }
+
+    // ---- connection ----------------------------------------------------------
     function connect() {
         ws = new WebSocket(`ws://${location.host}/ws`);
         ws.onmessage = (e) => {
             let ev;
             try { ev = JSON.parse(e.data); } catch (_) { return; }
-            if (ev.type === "confirm") { cardText.textContent = ev.prompt || "Are you sure?"; card.classList.add("show"); }
-            if (ev.type === "confirm_cancel") card.classList.remove("show");
+            switch (ev.type) {
+                case "caption_start": clearAll(); break;
+                case "caption_delta": clearTimeout(vanishTimer); push(ev.text, false); break;
+                case "caption_end":   ended = true; push("", true); maybeVanish(); break;
+                case "confirm":       cardText.textContent = ev.prompt || "Are you sure?"; card.classList.add("show"); break;
+                case "confirm_cancel": card.classList.remove("show"); break;
+            }
         };
         ws.onclose = () => setTimeout(connect, 1000);
     }

@@ -12,6 +12,7 @@ Nothing is printed to a console. Everything goes to candy.log.
 import ctypes
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -61,6 +62,56 @@ class QuietPrinter:
     def finish(self) -> bool:
         was_active, self.active = self.active, False
         return was_active
+
+
+class Caption:
+    """Sends Candy's reply to the window as text, so it appears under the orb as she speaks.
+    Code is never shown (she doesn't read it out either)."""
+
+    def __init__(self, send):
+        self.send = send
+        self.sent_any = False
+        self.had_text = False
+        self._in_code = False
+        self._carry = ""
+        self._got_delta = False
+
+    def start(self):
+        self.sent_any = self.had_text = self._in_code = self._got_delta = False
+        self._carry = ""
+        self.send({"type": "caption_start"})
+
+    def end(self):
+        self.send({"type": "caption_end"})
+
+    def delta(self, text: str):
+        text = self._carry + (text or "")
+        self._carry = ""
+        partial = re.search(r"`{1,2}$", text)                    # half of a ``` fence: wait for the rest
+        if partial:
+            self._carry, text = partial.group(0), text[:partial.start()]
+        shown = []
+        for index, part in enumerate(text.split("```")):
+            if index:
+                self._in_code = not self._in_code
+            if part and not self._in_code:
+                shown.append(part)
+        shown = "".join(shown)
+        if shown.strip():
+            self.sent_any = self.had_text = True
+            self.send({"type": "caption_delta", "text": shown})
+
+    def __call__(self, event: dict):
+        kind = event.get("type")
+        if kind == "assistant_delta":
+            self._got_delta = True
+            self.delta(event.get("content", ""))
+        elif kind == "assistant_message":
+            if not self._got_delta:
+                self.delta(event.get("content", ""))
+            self._got_delta = False
+            if self.sent_any:
+                self.delta(" ")                                  # keeps the next round's words apart
 
 
 class CandyApp:
@@ -198,7 +249,16 @@ class CandyApp:
 
             printer = QuietPrinter()
             speech = SpeechStreamer(self.tts)
-            agent, _windows = create_candy(on_event=fan_out(printer, speech))
+            caption = Caption(self.ui.send)
+            agent, _windows = create_candy(on_event=fan_out(printer, speech, caption))
+
+            # Smarter agent: everyday tools, current time and battery in every request, spoken-style answers
+            from core import boost
+            from core.reflex import Reflex
+
+            added = boost.apply(agent)
+            log.warning("Extra tools installed: %s", ", ".join(added) or "none")
+            reflex = Reflex(agent.registry)
 
             # No terminal: keys come from the window, approvals come from the card
             voice_session.key_pressed = self._stop_pressed
@@ -212,6 +272,43 @@ class CandyApp:
                                    debug="--quiet" not in sys.argv)   # writes what she heard and why into candy.log
             if not needs_name:
                 session._last_active = time.monotonic()          # she is "in conversation" from the start, always
+
+            # ---- instant commands, and the words under the orb -----------------------------
+            original_text_turn = session.text_turn
+            original_call = session._call
+            original_reply_locally = session._reply_locally
+
+            def text_turn(text):
+                reply = reflex.handle(text)                      # time, volume, brightness, open app ... no model needed
+                if reply is not None:
+                    agent.history.append({"role": "user", "content": text})
+                    agent.history.append({"role": "assistant", "content": reply})
+                    return session._reply_locally(reply)
+                caption.start()
+                try:
+                    return original_text_turn(text)
+                finally:
+                    caption.end()
+
+            def call(function, *args):
+                caption.had_text = False
+                if caption.sent_any:
+                    caption.delta(" ")
+                result = original_call(function, *args)
+                response = result.get("response") if isinstance(result, dict) else None
+                if response and not caption.had_text:            # errors, approvals and replies that were not streamed
+                    caption.delta(response)
+                return result
+
+            def reply_locally(message):
+                caption.start()
+                caption.delta(message)
+                try:
+                    return original_reply_locally(message)
+                finally:
+                    caption.end()
+
+            session.text_turn, session._call, session._reply_locally = text_turn, call, reply_locally
         except Exception as error:
             log.exception("Candy failed to start")
             return self._fail(f"Candy could not start:\n{error}\n\nDetails are in candy.log")
