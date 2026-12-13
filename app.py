@@ -255,6 +255,7 @@ class CandyApp:
             # Smarter agent: everyday tools, current time and battery in every request, spoken-style answers
             from core import boost
             from core.reflex import Reflex
+            from core import status
 
             added = boost.apply(agent)
             log.warning("Extra tools installed: %s", ", ".join(added) or "none")
@@ -279,7 +280,7 @@ class CandyApp:
             original_reply_locally = session._reply_locally
 
             def text_turn(text):
-                reply = reflex.handle(text)                      # time, volume, brightness, open app ... no model needed
+                reply = status.command(text) or reflex.handle(text)                    # time, volume, brightness, open app ... no model needed
                 if reply is not None:
                     agent.history.append({"role": "user", "content": text})
                     agent.history.append({"role": "assistant", "content": reply})
@@ -331,6 +332,9 @@ class CandyApp:
             self.ui.ask_existing_to_show()
             sys.exit(0)
 
+        from core import status
+
+        status.start(self.ui.send)                            # live data for the glass panels
         threading.Thread(target=self._voice_loop, name="candy-voice", daemon=True).start()
 
         self.window = webview.create_window(

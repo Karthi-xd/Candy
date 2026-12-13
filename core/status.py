@@ -1,0 +1,116 @@
+"""Live PC status for the glass panels, plus voice on/off for Wi-Fi, Bluetooth and hotspot."""
+import json
+import logging
+import re
+import threading
+import time
+
+import psutil
+
+from tools.everyday import _powershell, get_brightness
+
+log = logging.getLogger(__name__)
+
+_WINRT = r"""
+$ErrorActionPreference='SilentlyContinue'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$as=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]
+function Wait-Op($op,$type){$t=$as.MakeGenericMethod($type).Invoke($null,@($op));$null=$t.Wait(5000);$t.Result}
+$null=[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]
+$null=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]
+$null=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime]
+$null=[Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$radios=Wait-Op ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$net=[Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+if($net){$hs=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($net)}
+"""
+
+_READ = _WINRT + r"""
+$r=@{wifi=$false;bluetooth=$false;hotspot=$false;ssid='';clients=0;title='';artist='';playing=$false}
+foreach($x in $radios){if("$($x.Kind)" -eq 'WiFi'){$r.wifi="$($x.State)" -eq 'On'};if("$($x.Kind)" -eq 'Bluetooth'){$r.bluetooth="$($x.State)" -eq 'On'}}
+if($net.IsWlanConnectionProfile){$r.ssid=$net.ProfileName}
+if($hs){$r.hotspot="$($hs.TetheringOperationalState)" -eq 'On';$r.clients=$hs.ClientCount}
+$m=Wait-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$s=$m.GetCurrentSession()
+if($s){$p=Wait-Op ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+$r.title=$p.Title;$r.artist=$p.Artist;$r.playing="$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'}
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$r|ConvertTo-Json -Compress
+"""
+
+_COMMAND = re.compile(r"(?:please )?(?:(?:turn|switch) (on|off) (?:the |my )?(wi ?-?fi|bluetooth|hot ?spot)"
+                      r"|(?:(?:turn|switch) )?(?:the |my )?(wi ?-?fi|bluetooth|hot ?spot) (on|off))(?: please)?")
+
+
+def command(text: str):
+    """'turn off bluetooth' and friends. Returns Candy's reply, or None if it is something else."""
+    match = _COMMAND.fullmatch(text.lower().strip(" .!?"))
+    if not match:
+        return None
+    state = match.group(1) or match.group(4)
+    name = re.sub(r"[ -]", "", match.group(2) or match.group(3))
+    if name == "hotspot":
+        verb = "Start" if state == "on" else "Stop"
+        script = (f"$x=Wait-Op ($hs.{verb}TetheringAsync()) ([Windows.Networking.NetworkOperators."
+                  "NetworkOperatorTetheringOperationResult]); if(\"$($x.Status)\" -ne 'Success'){exit 1}")
+    else:
+        kind = "WiFi" if name == "wifi" else "Bluetooth"
+        script = (f"$d=$radios|?{{\"$($_.Kind)\" -eq '{kind}'}}|select -First 1; if(!$d){{exit 1}}; "
+                  f"$x=Wait-Op ($d.SetStateAsync('{state.title()}')) ([Windows.Devices.Radios.RadioAccessStatus]); "
+                  "if(\"$x\" -ne 'Allowed'){exit 1}")
+    label = {"wifi": "Wi-Fi", "bluetooth": "Bluetooth", "hotspot": "hotspot"}[name]
+    try:
+        ok = _powershell(_WINRT + script)[0] == 0
+    except Exception:
+        log.exception("radio command failed")
+        ok = False
+    return f"Okay, {label} is {state}." if ok else f"Sorry, I couldn't turn {state} the {label}."
+
+
+def _volume():
+    from ctypes import POINTER, cast
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+
+    device = AudioUtilities.GetSpeakers()
+    end = getattr(device, "EndpointVolume", None) or cast(
+        device.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
+    return 0 if end.GetMute() else round(end.GetMasterVolumeLevelScalar() * 100)
+
+
+def start(send):
+    slow = {}
+
+    def poll_slow():                       # PowerShell takes a moment, so it has its own thread
+        while True:
+            try:
+                slow.update(json.loads(_powershell(_READ)[1]))
+            except Exception:
+                log.debug("status read failed", exc_info=True)
+            try:
+                slow["brightness"] = get_brightness()["brightness"]
+            except Exception:
+                slow["brightness"] = None
+            time.sleep(4)
+
+    def poll_fast():
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        while True:
+            data = dict(slow, uptime=int(time.time() - psutil.boot_time()))
+            try:
+                data["volume"] = _volume()
+            except Exception:
+                data["volume"] = None
+            battery = psutil.sensors_battery()
+            if battery:
+                data.update(battery=round(battery.percent), plugged=bool(battery.power_plugged),
+                            left=battery.secsleft if battery.secsleft > 0 else None)
+            send({"type": "status", **data})
+            time.sleep(1)
+
+    for target in (poll_slow, poll_fast):
+        threading.Thread(target=target, daemon=True).start()

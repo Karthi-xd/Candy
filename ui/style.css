@@ -1,16 +1,10 @@
 /* ------------------------------------------------------------------------------------------
    FONTS  (all inside ui/font/, work offline)
 
-   Black Clover's title is Darkstone (the capitals B and C) + Fette Fraktur (the lowercase).
-
-   To get the exact fonts, drop these two files into ui/font/ (both free on dafont.com):
-       FetteUNZFraktur.ttf     <- "Fette UNZ Fraktur" by Peter Wiegel
-       Darkstone.ttf           <- "Darkstone"
-   If a file is not there, the page quietly uses UnifrakturCook, which is built from the same
-   Fette Fraktur family, so it always looks right.
+   The title and Candy's words use UnifrakturMaguntia, a slim blackletter.
+   Optional: put Darkstone.ttf in ui/font/ and it is used for the capital C.
+   (Fette Fraktur is a very heavy face, so it is not used for the title any more.)
    ------------------------------------------------------------------------------------------ */
-@font-face { font-family: "Fette UNZ Fraktur"; font-weight: 100 900; font-style: normal; font-display: block;
-             src: url("font/FetteUNZFraktur.ttf") format("truetype"); }
 @font-face { font-family: "Darkstone"; font-weight: 100 900; font-style: normal; font-display: block;
              src: url("font/Darkstone.ttf") format("truetype"), url("font/darkstone.ttf") format("truetype"), url("font/Darkstone.otf") format("opentype"); }
 @font-face { font-family: "UnifrakturMaguntia"; font-weight: 400; font-style: normal; font-display: block;
@@ -19,9 +13,8 @@
              src: url("font/unifrakturcook-latin-700-normal.woff2") format("woff2"); }
 
 :root {
-    --letters: "Fette UNZ Fraktur", "UnifrakturCook", "Old English Text MT", serif;
     --words: "UnifrakturMaguntia", "UnifrakturCook", "Old English Text MT", serif;   /* lighter, for sentences */
-    --capitals: "Darkstone", "Fette UNZ Fraktur", "UnifrakturCook", "Old English Text MT", serif;
+    --capitals: "Darkstone", "UnifrakturMaguntia", "Old English Text MT", serif;
 }
 
 /* ---- Your original orb styling, unchanged ---- */
@@ -47,12 +40,13 @@ canvas {
     right: 0;
     margin: 0;
     text-align: center;
-    font-family: var(--letters);
-    font-weight: 700;
-    font-size: clamp(56px, 8vw, 118px);
+    font-family: var(--words);             /* UnifrakturMaguntia: much lighter than UnifrakturCook */
+    font-weight: 400;
+    font-size: clamp(46px, 6vw, 88px);
     line-height: 1.1;
     padding-bottom: 0.22em;               /* room for the tail of the y */
-    letter-spacing: 0.02em;
+    letter-spacing: 0.055em;
+    -webkit-text-stroke: 0.014em #000;    /* shaves the strokes; raise to slim more, 0 to turn off */
     background: linear-gradient(180deg, #ffffff 12%, #dccfff 58%, #a48df5 100%);
     -webkit-background-clip: text;
     background-clip: text;
@@ -62,7 +56,7 @@ canvas {
     user-select: none;
     animation: title-in 1.6s cubic-bezier(.2, .7, .2, 1) both;
 }
-#title .cap { font-family: var(--capitals); }
+#title .cap { font-family: var(--capitals); margin-right: 0.02em; }
 @keyframes title-in {
     from { opacity: 0; letter-spacing: .2em; filter: blur(10px) drop-shadow(0 0 24px rgba(150, 110, 255, 0.35)); }
     to   { opacity: 1; }
@@ -80,11 +74,13 @@ canvas {
     text-align: center;
     font-family: var(--words);
     font-weight: 400;
-    font-size: clamp(24px, 2.5vw, 38px);
-    line-height: 1.3;
-    letter-spacing: 0;
+    font-size: clamp(22px, 2.1vw, 32px);
+    line-height: 1.35;
+    letter-spacing: 0.025em;
+    word-spacing: 0.08em;
+    -webkit-text-stroke: 0.012em #000;
     color: #f2eeff;
-    text-shadow: 0 0 16px rgba(150, 110, 255, 0.32);
+    text-shadow: 0 0 10px rgba(150, 110, 255, 0.22);
     pointer-events: none;
     user-select: none;
     transition: opacity 1.4s ease, filter 1.4s ease, transform 1.4s ease;
