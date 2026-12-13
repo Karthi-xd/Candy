@@ -1,7 +1,16 @@
 /* Fonts live in ui/font/ and work offline */
-@font-face { font-family: "Cormorant Garamond"; font-weight: 400; font-style: italic; font-display: swap; src: url("font/cormorant-garamond-latin-400-italic.woff2") format("woff2"); }
-@font-face { font-family: "Cormorant Garamond"; font-weight: 500; font-style: normal; font-display: swap; src: url("font/cormorant-garamond-latin-500-normal.woff2") format("woff2"); }
-@font-face { font-family: "Cormorant Garamond"; font-weight: 600; font-style: normal; font-display: swap; src: url("font/cormorant-garamond-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "Anton";  font-weight: 400; font-style: normal; font-display: swap; src: url("font/anton-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald"; font-weight: 400; font-style: normal; font-display: swap; src: url("font/oswald-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald"; font-weight: 500; font-style: normal; font-display: swap; src: url("font/oswald-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "Oswald"; font-weight: 600; font-style: normal; font-display: swap; src: url("font/oswald-latin-600-normal.woff2") format("woff2"); }
+
+:root {
+    --display: "Anton", "Impact", "Arial Narrow Bold", sans-serif;
+    --text: "Oswald", "Arial Narrow", "Segoe UI", sans-serif;
+    --ink: #ffffff;
+    --black: #050505;
+    --gold: #e9c46a;                     /* grimoire gold, used sparingly */
+}
 
 /* ---- Your original orb styling, unchanged ---- */
 body {
@@ -18,74 +27,60 @@ canvas {
     background: transparent;
 }
 
-/* ---- Title above the orb ---- */
-#title {
+/* ---- Title: heavy, slanted, hand-cut ink lettering ---- */
+#head {
     position: fixed;
-    top: 5vh;
+    top: 4.5vh;
     left: 0;
     right: 0;
-    margin: 0;
     text-align: center;
-    font-family: "Cormorant Garamond", "Palatino Linotype", Georgia, serif;
-    font-weight: 500;
-    font-size: clamp(34px, 5.2vw, 72px);
-    letter-spacing: 0.6em;
-    padding-left: 0.6em;                  /* balances the trailing letter-spacing so it is truly centred */
-    text-transform: uppercase;
-    background: linear-gradient(180deg, #ffffff 10%, #d9c8ff 55%, #9d86f2 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    filter: drop-shadow(0 0 22px rgba(150, 110, 255, 0.35));
     pointer-events: none;
     user-select: none;
-    animation: title-in 1.6s cubic-bezier(.2, .7, .2, 1) both;
-}
-@keyframes title-in {
-    from { opacity: 0; letter-spacing: 1.1em; filter: blur(10px); }
-    to   { opacity: 1; }
+    filter: drop-shadow(0 0 22px rgba(255, 255, 255, 0.28));
 }
 
-/* ---- Approval card (only shown when needed) ---- */
-#confirm {
-    display: none;
-    position: fixed;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: min(86vw, 440px);
-    padding: 26px 28px;
-    border-radius: 16px;
-    background: rgba(16, 12, 36, .94);
-    border: 1px solid rgba(150, 120, 255, .45);
-    box-shadow: 0 20px 80px rgba(0, 0, 0, .7), 0 0 50px rgba(120, 90, 255, .18);
-    text-align: center;
-    font-family: "Cormorant Garamond", Georgia, serif;
-    font-weight: 500;
-    font-size: 22px;
-    line-height: 1.35;
-    color: #efeaff;
-}
-#confirm.show { display: block; }
-#confirm p { margin: 0; }
-#confirm .buttons { display: flex; gap: 12px; margin-top: 20px; }
-#confirm button {
-    flex: 1;
-    padding: 10px 0;
-    border: 1px solid rgba(180, 150, 255, .5);
-    border-radius: 10px;
-    background: rgba(110, 85, 220, .35);
-    color: #efeaff;
-    font-family: inherit;
-    font-weight: 600;
-    font-size: 18px;
-    letter-spacing: .2em;
+#title {
+    display: inline-block;
+    margin: 0;
+    font-family: var(--display);
+    font-weight: 400;
+    font-size: clamp(52px, 8.2vw, 124px);
+    line-height: 1;
+    letter-spacing: 0.1em;
+    padding-left: 0.1em;
     text-transform: uppercase;
-    cursor: pointer;
-    transition: background .2s ease;
+    color: var(--ink);
+    transform: skewX(-8deg);
+    -webkit-text-stroke: 2px var(--black);
+    paint-order: stroke fill;
+    text-shadow: 4px 4px 0 var(--black);
+    filter: url(#rough);
+    animation: title-slash .9s cubic-bezier(.2, .8, .2, 1) both;
 }
-#confirm button:hover { background: rgba(130, 100, 255, .6); }
-#confirm button#confirm-no { background: transparent; }
+@keyframes title-slash {
+    from { opacity: 0; clip-path: inset(0 100% 0 0); transform: skewX(-8deg) translateX(-40px); }
+    to   { opacity: 1; clip-path: inset(0 0 0 0);   transform: skewX(-8deg); }
+}
+
+/* thin slash lines with a four-leaf clover in the middle */
+#rule {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 6px;
+    animation: rule-in 1.2s .5s ease both;
+}
+#rule i {
+    display: block;
+    width: clamp(60px, 9vw, 140px);
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--ink));
+    transform: skewX(-30deg);
+}
+#rule i:last-child { background: linear-gradient(270deg, transparent, var(--ink)); }
+#rule svg { width: 34px; height: 34px; fill: var(--gold); filter: drop-shadow(0 0 8px rgba(233, 196, 106, .6)); }
+@keyframes rule-in { from { opacity: 0; transform: scaleX(.3); } to { opacity: 1; transform: none; } }
 
 /* ---- Candy's words under the orb ---- */
 #caption {
@@ -93,42 +88,97 @@ canvas {
     left: 50%;
     bottom: 7vh;
     transform: translateX(-50%);
-    width: min(900px, 88vw);
-    max-height: 5.2em;                    /* four lines; longer replies glide upward */
+    width: min(940px, 88vw);
+    max-height: 5.4em;                    /* four lines; longer replies glide upward */
     overflow: hidden;
     text-align: center;
-    font-family: "Cormorant Garamond", "Palatino Linotype", Georgia, serif;
+    font-family: var(--text);
     font-weight: 500;
-    font-size: clamp(22px, 2.4vw, 36px);
-    line-height: 1.3;
-    letter-spacing: 0.02em;
-    color: #efeaff;
-    text-shadow: 0 0 26px rgba(150, 110, 255, 0.5);
+    font-size: clamp(24px, 2.7vw, 42px);
+    line-height: 1.32;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--ink);
+    -webkit-text-stroke: 1.5px var(--black);
+    paint-order: stroke fill;
+    text-shadow: 3px 3px 0 var(--black), 0 0 22px rgba(255, 255, 255, 0.18);
     pointer-events: none;
     user-select: none;
-    transition: opacity 1.5s ease, filter 1.5s ease, transform 1.5s ease;
+    transition: opacity 1.3s ease, filter 1.3s ease, transform 1.3s ease;
 }
-#caption.scrolled {                       /* soft fade where the older lines slide out of view */
+#caption.scrolled {                       /* soft fade where older lines slide out of view */
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 28%);
             mask-image: linear-gradient(to bottom, transparent 0, #000 28%);
 }
-#caption-inner { transition: transform .55s cubic-bezier(.3, .7, .2, 1); }
+#caption-inner { transition: transform .5s cubic-bezier(.3, .7, .2, 1); }
 
-/* The whole line fades away gently at the end */
+/* Gentle fade at the end, with a slight slash to the side */
 #caption.fade {
     opacity: 0;
-    filter: blur(8px);
-    transform: translateX(-50%) translateY(-10px);
+    filter: blur(6px);
+    transform: translateX(-50%) translateX(36px);
 }
 
-/* Each word rises out of a blur with a brief glow */
+/* Each word is cut in with a quick slanted wipe and a flash of gold */
 .word {
     display: inline-block;
     white-space: pre;
-    animation: word-in .7s cubic-bezier(.2, .7, .2, 1) both;
+    transform: skewX(-8deg);
+    animation: word-slash .42s cubic-bezier(.2, .8, .2, 1) both;
 }
-@keyframes word-in {
-    0%   { opacity: 0; transform: translateY(14px) scale(.96); filter: blur(9px); letter-spacing: .12em; color: #fff; text-shadow: 0 0 30px #b89cff; }
-    60%  { opacity: 1; filter: blur(0); }
-    100% { opacity: 1; transform: none; filter: blur(0); letter-spacing: .02em; }
+@keyframes word-slash {
+    0%   { opacity: 0; clip-path: inset(0 100% 0 0); transform: skewX(-8deg) translateX(-16px); color: var(--gold); }
+    55%  { opacity: 1; color: var(--gold); }
+    100% { opacity: 1; clip-path: inset(0 0 0 0); transform: skewX(-8deg); color: var(--ink); }
 }
+
+/* ---- Approval card: black grimoire panel with cut corners ---- */
+#confirm {
+    display: none;
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(86vw, 460px);
+    padding: 30px 32px 26px;
+    background: #050505;
+    color: var(--ink);
+    text-align: center;
+    font-family: var(--text);
+    font-weight: 500;
+    font-size: 22px;
+    line-height: 1.35;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    clip-path: polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px);
+    box-shadow: inset 0 0 0 2px #fff;
+}
+#confirm::before {                        /* gold slash across the top edge */
+    content: "";
+    position: absolute;
+    left: 28px; top: 0;
+    width: 110px; height: 5px;
+    background: var(--gold);
+    transform: skewX(-30deg);
+}
+#confirm.show { display: block; animation: card-in .3s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes card-in { from { opacity: 0; transform: translate(-50%, -46%) skewX(-4deg); } to { opacity: 1; transform: translate(-50%, -50%); } }
+#confirm p { margin: 0; }
+#confirm .buttons { display: flex; gap: 14px; margin-top: 24px; }
+#confirm button {
+    flex: 1;
+    padding: 11px 0;
+    border: 2px solid #fff;
+    background: #fff;
+    color: #050505;
+    font-family: var(--display);
+    font-size: 20px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transform: skewX(-8deg);
+    transition: background .15s ease, color .15s ease;
+}
+#confirm button:hover { background: var(--gold); border-color: var(--gold); }
+#confirm button#confirm-no { background: transparent; color: #fff; }
+#confirm button#confirm-no:hover { background: #fff; color: #050505; border-color: #fff; }
