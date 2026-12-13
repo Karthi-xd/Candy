@@ -343,9 +343,7 @@ class CandyApp:
         )
         self.window.events.closing += lambda: setattr(self, "_quitting", True)
 
-        storage = Path(os.environ.get("LOCALAPPDATA", ROOT)) / "Candy" / "webview"
-        storage.mkdir(parents=True, exist_ok=True)
-        webview.start(self._on_started, private_mode=False, storage_path=str(storage))
+        webview.start(self._on_started)                          # private mode: nothing is cached between launches
         self.quit()
 
 

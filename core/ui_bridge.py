@@ -27,6 +27,14 @@ else:
     UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
 
+@web.middleware
+async def _never_cache(request, handler):
+    """Always serve the current UI files, never an old cached copy."""
+    response = await handler(request)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 class UIBridge:
     def __init__(self, host="127.0.0.1", port=8765, on_user_message=None, on_message=None, on_show=None):
         self.host = host
@@ -79,7 +87,7 @@ class UIBridge:
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
         try:
-            app = web.Application()
+            app = web.Application(middlewares=[_never_cache])
             app.router.add_get("/ws", self._ws)
             app.router.add_get("/", self._index)
             app.router.add_get("/show", self._show)
