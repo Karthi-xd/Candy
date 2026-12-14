@@ -13,6 +13,7 @@ import ctypes
 import os
 import queue
 import re
+import re
 import sys
 import threading
 import time
@@ -195,17 +196,30 @@ class CandyApp:
         except Exception:
             log.exception("Could not set the window icon")
 
-    # ---- approvals (voice can never approve, so this is a button) -------------------
+    # ---- approvals: say "yes, go ahead" or "no", or use the card ----------------------------
     def _approve(self, prompt: str) -> bool:
         while not self.confirm.empty():
             self.confirm.get_nowait()
         self.show()
-        self.ui.send({"type": "confirm", "prompt": prompt})
+        self.ui.send({"type": "confirm", "prompt": f"{prompt}  Say “yes, go ahead” or “no”."})
+        deadline = time.monotonic() + 60
         try:
-            return self.confirm.get(timeout=120)
-        except queue.Empty:
+            while time.monotonic() < deadline and not self._quitting:
+                try:
+                    return self.confirm.get_nowait()                # clicked
+                except queue.Empty:
+                    pass
+                try:
+                    answer = self._hear_answer()                    # spoken
+                except Exception:
+                    log.exception("could not listen for the answer")
+                    time.sleep(1)
+                    continue
+                if answer is not None:
+                    return answer
+            return False                                            # no answer means no
+        finally:
             self.ui.send({"type": "confirm_cancel"})
-            return False                                       # no answer means no
 
     # ---- Candy's ears, voice and brain: your own voice/ package -----------------------
     def _fail(self, message: str):
@@ -260,6 +274,23 @@ class CandyApp:
             added = boost.apply(agent)
             log.warning("Extra tools installed: %s", ", ".join(added) or "none")
             reflex = Reflex(agent.registry)
+
+            def hear_answer():
+                """True = yes, False = no, None = nothing usable. Only your voice counts."""
+                audio = mic.listen(timeout=1)
+                if audio is None:
+                    return None
+                verdict = self.gate.check(audio, in_conversation=True)
+                if verdict.status != "accepted" or verdict.score < self.gate.floor + 0.05:
+                    return None
+                words = re.sub(r"[^a-z' ]|\bcandy\b", " ", stt.transcribe(audio).lower())
+                words = " ".join(words.split())
+                if re.search(r"\b(no|nope|don't|do not|cancel|stop)\b", words):
+                    return False
+                yes = r"yes|yeah|yep|yes please|(?:(?:yes|yeah|okay|ok) )?(?:go ahead|do it|confirm|close it)"
+                return True if re.fullmatch(yes, words) else None
+
+            self._hear_answer = hear_answer
 
             # No terminal: keys come from the window, approvals come from the card
             voice_session.key_pressed = self._stop_pressed

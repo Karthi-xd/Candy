@@ -41,7 +41,7 @@ WHISPER_BEAM = _env("CANDY_WHISPER_BEAM", 1, int)
 
 # --- listening ------------------------------------------------------------
 VAD_THRESHOLD = _env("CANDY_VAD_THRESHOLD", 0.5, float)  # higher = ignores more background noise
-END_SILENCE_SECONDS = _env("CANDY_END_SILENCE", 0.7, float)
+END_SILENCE_SECONDS = _env("CANDY_END_SILENCE", 0.5, float)
 MIN_SPEECH_SECONDS = _env("CANDY_MIN_SPEECH", 1.0, float)
 MIN_RMS = _env("CANDY_MIN_RMS", 0.004, float)  # quieter than this is treated as noise
 WAKE_WORD = _env("CANDY_WAKE_WORD", "candy").strip().lower()

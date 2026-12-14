@@ -1,13 +1,16 @@
 """Live PC status for the glass panels, plus voice on/off for Wi-Fi, Bluetooth and hotspot."""
+import base64
 import json
 import logging
+import os
 import re
+import subprocess
 import threading
 import time
 
 import psutil
 
-from tools.everyday import _powershell, get_brightness
+from tools.everyday import _powershell
 
 log = logging.getLogger(__name__)
 
@@ -26,16 +29,22 @@ if($net){$hs=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManage
 """
 
 _READ = _WINRT + r"""
-$r=@{wifi=$false;bluetooth=$false;hotspot=$false;ssid='';clients=0;title='';artist='';playing=$false}
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
+$m=Wait-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+while(Get-Process -Id PARENT){
+$radios=Wait-Op ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+$net=[Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+$hs=$null;if($net){$hs=[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($net)}
+$r=@{wifi=$false;bluetooth=$false;hotspot=$false;ssid='';clients=0;title='';artist='';playing=$false;brightness=$null}
 foreach($x in $radios){if("$($x.Kind)" -eq 'WiFi'){$r.wifi="$($x.State)" -eq 'On'};if("$($x.Kind)" -eq 'Bluetooth'){$r.bluetooth="$($x.State)" -eq 'On'}}
 if($net.IsWlanConnectionProfile){$r.ssid=$net.ProfileName}
 if($hs){$r.hotspot="$($hs.TetheringOperationalState)" -eq 'On';$r.clients=$hs.ClientCount}
-$m=Wait-Op ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$r.brightness=(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness|select -First 1).CurrentBrightness
 $s=$m.GetCurrentSession()
 if($s){$p=Wait-Op ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
 $r.title=$p.Title;$r.artist=$p.Artist;$r.playing="$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'}
-[Console]::OutputEncoding=[Text.Encoding]::UTF8
-$r|ConvertTo-Json -Compress
+[Console]::WriteLine(($r|ConvertTo-Json -Compress))
+Start-Sleep 2}
 """
 
 _COMMAND = re.compile(r"(?:please )?(?:(?:turn|switch) (on|off) (?:the |my )?(wi ?-?fi|bluetooth|hot ?spot)"
@@ -81,17 +90,21 @@ def _volume():
 def start(send):
     slow = {}
 
-    def poll_slow():                       # PowerShell takes a moment, so it has its own thread
-        while True:
-            try:
-                slow.update(json.loads(_powershell(_READ)[1]))
-            except Exception:
-                log.debug("status read failed", exc_info=True)
-            try:
-                slow["brightness"] = get_brightness()["brightness"]
-            except Exception:
-                slow["brightness"] = None
-            time.sleep(4)
+    def poll_slow():                       # one PowerShell stays open and prints a line every 2 s
+        script = _READ.replace("PARENT", str(os.getpid()))
+        try:
+            process = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                 base64.b64encode(script.encode("utf-16-le")).decode()],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in process.stdout:
+                try:
+                    slow.update(json.loads(line.decode("utf-8-sig")))
+                except ValueError:
+                    pass
+        except OSError:
+            log.exception("status reader failed")
 
     def poll_fast():
         try:

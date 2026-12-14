@@ -1,17 +1,21 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const tube = (id, name, c) => `<div class="glass tube" id="${id}" style="--c:${c}"><div class="liquid"></div><b>–</b><span>${name}</span></div>`;
-  const row = (id, name, c) => `<div class="row" id="${id}" style="--c:${c}"><i class="drop"></i><div>${name}<div class="dim">Off</div></div></div>`;
+  const icon = {
+    wifi: "M3 9a14 14 0 0 1 18 0M6.5 12.800a9 9 0 0 1 11 0M10 16.500a4 4 0 0 1 4 0M12 19.500h0",
+    bluetooth: "M7 7l10 10-5 4V3l5 4L7 17",
+    hotspot: "M12 12h0M8.500 15.500a5 5 0 1 1 7 0M5.500 18.500a9 9 0 1 1 13 0"
+  };
+  const tube = (id, name) => `<div class="glass tube" id="${id}"><div class="liquid"></div><b>–</b><span>${name}</span></div>`;
+  const row = (id, name, c) => `<div class="row" id="${id}" style="--c:${c}"><i class="orb"><svg viewBox="0 0 24 24"><path d="${icon[id]}"/></svg></i><div>${name}<div class="dim">Off</div></div></div>`;
   document.body.insertAdjacentHTML("beforeend", `<div class="aurora"></div>
   <div class="col l">
-    <div class="glass"><div class="big" id="clock"></div><div class="dim" id="date"></div></div>
-    <div class="tubes">${tube("vol", "Volume", "#8f7bff")}${tube("bri", "Brightness", "#ffb84d")}</div>
-    <div class="glass" id="music"><div class="song"><i class="disc"></i><div><p id="title2">Nothing playing</p><p class="dim" id="artist"></p></div></div><div class="eq">${"<i></i>".repeat(14)}</div></div>
+    <div class="glass center"><div class="big" id="clock"></div><div class="dim" id="date"></div></div>
+    <div class="tubes">${tube("vol", "Volume")}${tube("bri", "Bright")}</div>
+    <div class="glass" id="music"><div class="song"><i class="art"></i><div><p id="title2">Nothing playing</p><p class="dim" id="artist"></p></div></div><div class="eq">${"<i></i>".repeat(16)}</div></div>
   </div>
   <div class="col r">
-    <div class="glass">${row("wifi", "Wi-Fi", "#4db8ff")}${row("bluetooth", "Bluetooth", "#7a8cff")}${row("hotspot", "Hotspot", "#4dffa0")}</div>
-    <div class="glass tube" id="bat" style="--c:#38d977"><div class="liquid"></div><b class="big">–</b><span>Battery</span></div>
-    <div class="glass" id="power"><div>Power</div><div class="dim" id="source"></div><div class="dim" id="up"></div></div>
+    <div class="glass">${row("wifi", "Wi-Fi", "#2f9bff")}${row("bluetooth", "Bluetooth", "#6f6cff")}${row("hotspot", "Hotspot", "#2fd17a")}</div>
+    <div class="glass center" id="power"><div class="ring" id="bat"><b>–</b></div><div id="source">Power</div><div class="dim" id="up"></div></div>
   </div>`);
 
   const tick = () => {
@@ -33,7 +37,9 @@
   const level = (id, v) => {
     const el = $(id);
     el.querySelector("b").textContent = v == null ? "–" : v + "%";
-    el.querySelector(".liquid").style.height = (v || 0) + "%";
+    const fill = el.querySelector(".liquid");
+    if (fill) fill.style.height = (v || 0) + "%";
+    else el.style.setProperty("--p", v || 0);
     changed(id, v, el);
   };
   const span = (s) => `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
