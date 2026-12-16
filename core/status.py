@@ -40,6 +40,9 @@ foreach($x in $radios){if("$($x.Kind)" -eq 'WiFi'){$r.wifi="$($x.State)" -eq 'On
 if($net.IsWlanConnectionProfile){$r.ssid=$net.ProfileName}
 if($hs){$r.hotspot="$($hs.TetheringOperationalState)" -eq 'On';$r.clients=$hs.ClientCount}
 $r.brightness=(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness|select -First 1).CurrentBrightness
+$b=Get-CimInstance -Namespace root/WMI -ClassName BatteryStatus|select -First 1
+$f=Get-CimInstance -Namespace root/WMI -ClassName BatteryFullChargedCapacity|select -First 1
+if($b){$r.remaining=$b.RemainingCapacity;$r.drain=$b.DischargeRate;$r.charge=$b.ChargeRate;$r.full=$f.FullChargedCapacity}
 $s=$m.GetCurrentSession()
 if($s){$p=Wait-Op ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
 $r.title=$p.Title;$r.artist=$p.Artist;$r.playing="$($s.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'}
@@ -87,7 +90,23 @@ def _volume():
     return 0 if end.GetMute() else round(end.GetMasterVolumeLevelScalar() * 100)
 
 
+def _eta(data, plugged, fallback, rate):
+    """Seconds until empty (or full), from a smoothed power draw so the figure doesn't jump around."""
+    now = data.get("charge" if plugged else "drain") or 0
+    left = data.get("remaining") or 0
+    if 0 < now < 300000 and left:
+        same = rate.get("plugged") == plugged
+        rate["mw"] = rate["mw"] * 0.95 + now * 0.05 if same else now
+        rate["plugged"] = plugged
+        energy = (data.get("full") or 0) - left if plugged else left
+        seconds = int(energy / rate["mw"] * 3600)
+    else:
+        seconds = 0 if plugged else (fallback or 0)
+    return seconds if 60 <= seconds <= 86400 else None
+
+
 def start(send):
+    rate = {}
     slow = {}
 
     def poll_slow():                       # one PowerShell stays open and prints a line every 2 s
@@ -121,7 +140,7 @@ def start(send):
             battery = psutil.sensors_battery()
             if battery:
                 data.update(battery=round(battery.percent), plugged=bool(battery.power_plugged),
-                            left=battery.secsleft if battery.secsleft > 0 else None)
+                            eta=_eta(slow, bool(battery.power_plugged), battery.secsleft, rate))
             send({"type": "status", **data})
             time.sleep(1)
 

@@ -1,69 +1,23 @@
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const icon = {
-    wifi: "M3 9a14 14 0 0 1 18 0M6.5 12.800a9 9 0 0 1 11 0M10 16.500a4 4 0 0 1 4 0M12 19.500h0",
-    bluetooth: "M7 7l10 10-5 4V3l5 4L7 17",
-    hotspot: "M12 12h0M8.500 15.500a5 5 0 1 1 7 0M5.500 18.500a9 9 0 1 1 13 0"
-  };
-  const tube = (id, name) => `<div class="glass tube" id="${id}"><div class="liquid"></div><b>–</b><span>${name}</span></div>`;
-  const row = (id, name, c) => `<div class="row" id="${id}" style="--c:${c}"><i class="orb"><svg viewBox="0 0 24 24"><path d="${icon[id]}"/></svg></i><div>${name}<div class="dim">Off</div></div></div>`;
-  document.body.insertAdjacentHTML("beforeend", `<div class="aurora"></div>
-  <div class="col l">
-    <div class="glass center"><div class="big" id="clock"></div><div class="dim" id="date"></div></div>
-    <div class="tubes">${tube("vol", "Volume")}${tube("bri", "Bright")}</div>
-    <div class="glass" id="music"><div class="song"><i class="art"></i><div><p id="title2">Nothing playing</p><p class="dim" id="artist"></p></div></div><div class="eq">${"<i></i>".repeat(16)}</div></div>
-  </div>
-  <div class="col r">
-    <div class="glass">${row("wifi", "Wi-Fi", "#2f9bff")}${row("bluetooth", "Bluetooth", "#6f6cff")}${row("hotspot", "Hotspot", "#2fd17a")}</div>
-    <div class="glass center" id="power"><div class="ring" id="bat"><b>–</b></div><div id="source">Power</div><div class="dim" id="up"></div></div>
-  </div>`);
-
-  const tick = () => {
-    const d = new Date();
-    $("clock").textContent = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[ap]\.?m\.?/i, "");
-    $("date").textContent = d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
-  };
-  tick(); setInterval(tick, 1000);
-
-  const last = {};
-  const changed = (key, value, el) => {          // the panel swells and glows when its value changes
-    if (key in last && last[key] !== value) {
-      const panel = el.closest(".glass");
-      panel.classList.add("lit");
-      setTimeout(() => panel.classList.remove("lit"), 1400);
-    }
-    last[key] = value;
-  };
-  const level = (id, v) => {
-    const el = $(id);
-    el.querySelector("b").textContent = v == null ? "–" : v + "%";
-    const fill = el.querySelector(".liquid");
-    if (fill) fill.style.height = (v || 0) + "%";
-    else el.style.setProperty("--p", v || 0);
-    changed(id, v, el);
-  };
-  const span = (s) => `${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min`;
-
-  window.candyStatus = (s) => {
-    level("vol", s.volume); level("bri", s.brightness); level("bat", s.battery);
-    for (const id of ["wifi", "bluetooth", "hotspot"]) {
-      const el = $(id), on = !!s[id];
-      el.classList.toggle("on", on);
-      el.querySelector(".dim").textContent = !on ? "Off" : id === "wifi" && s.ssid ? s.ssid : id === "hotspot" ? `${s.clients} connected` : "On";
-      changed(id, on, el);
-    }
-    $("title2").textContent = s.title || "Nothing playing";
-    $("artist").textContent = s.artist || "";
-    $("music").classList.toggle("playing", !!s.playing);
-    changed("song", s.title + s.playing, $("music"));
-    $("source").textContent = s.plugged ? "Charging from the wall" : s.left ? `${span(s.left)} remaining` : s.battery == null ? "Mains power" : "On battery";
-    $("up").textContent = `Awake for ${span(s.uptime || 0)}`;
-    changed("plug", s.plugged, $("power"));
-  };
-
-  (function connect() {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onmessage = (e) => { const ev = JSON.parse(e.data); if (ev.type === "status") window.candyStatus(ev); };
-    ws.onclose = () => setTimeout(connect, 1000);
-  })();
-})();
+.haze{position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 30% 60% at 0% 50%,#8f7bff1c,transparent),radial-gradient(ellipse 30% 60% at 100% 50%,#8f7bff1c,transparent)}
+.col{position:fixed;top:50%;transform:translateY(-50%);width:244px;display:flex;flex-direction:column;gap:12px;pointer-events:none;user-select:none;color:#f1edff;font:300 13px "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;zoom:var(--z,1)}
+.col.l{left:34px}.col.r{right:34px}
+.glass{position:relative;padding:18px 20px;border-radius:18px;background:linear-gradient(155deg,#ffffff16,#ffffff06 55%,#ffffff0b);backdrop-filter:blur(26px) saturate(140%);box-shadow:inset 0 0 0 1px #ffffff12,inset 1px 1px 0 #ffffff4a,inset -1px -1px 0 #ffffff1c,0 24px 50px #000a;transition:box-shadow .6s}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;background:radial-gradient(160px circle at var(--mx,-99px) var(--my,-99px),#ffffff1c,transparent);pointer-events:none}
+.lit{box-shadow:inset 0 0 0 1px #d8ccff90,inset 1px 1px 0 #fff,0 0 34px #a894ff44,0 24px 50px #000a}
+.label{font-size:10.500px;font-weight:500;letter-spacing:.22em;text-transform:uppercase;opacity:.5}
+.big{font-size:60px;font-weight:200;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.mid{font-size:30px;font-weight:200;line-height:1}
+.split{display:flex;justify-content:space-between;align-items:baseline}
+.gauge{--w:0%;position:relative;height:16px;margin-top:14px;background:repeating-linear-gradient(90deg,#ffffff2e 0 1px,transparent 1px 6px)}
+.gauge i{position:absolute;inset:0;width:var(--w);background:repeating-linear-gradient(90deg,#e8deff 0 1px,transparent 1px 6px);transition:width .9s cubic-bezier(.2,.9,.2,1)}
+.gauge::after{content:"";position:absolute;left:var(--w);top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 12px #c9b8ff;transition:left .9s cubic-bezier(.2,.9,.2,1)}
+.low i{background:repeating-linear-gradient(90deg,#ff8a99 0 1px,transparent 1px 6px)}
+.charging i{animation:breathe 1.8s ease-in-out infinite}@keyframes breathe{50%{opacity:.45}}
+.gap{height:22px}
+.row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid #ffffff12}.row:last-child{border:0;padding-bottom:0}.row:first-child{padding-top:0}
+.row span{min-width:0;margin-left:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right;opacity:.55;transition:.5s}
+.row u{flex:none;order:3;width:6px;height:6px;margin-left:12px;border-radius:50%;background:#ffffff26;transition:.6s}
+.on span{opacity:.95}.on u{background:#d8ccff;box-shadow:0 0 10px 1px #b9a4ff}
+.track{margin:14px 0 4px;font-size:17px;font-weight:300;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wave{height:30px;margin-top:12px}.wave path{fill:none;stroke:#e1d7ff;stroke-width:1.2;stroke-linecap:round}
+#caption{width:min(720px,calc(100vw - 640px));min-width:320px}
